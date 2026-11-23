@@ -1,6 +1,6 @@
 importScripts('shared/egov-shared.js', 'shared/normal-cache-fallback-background.js', 'shared/normal-response-cache-background.js',
   'shared/law-update-check.js', 'shared/law-update-check-background.js', 'shared/inyo-api-background.js',
-  'shared/local-references-background.js');
+  'shared/local-references-background.js', 'shared/definition-cache-background.js');
 
 chrome.runtime.onStartup?.addListener(() => {
   chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }).catch(() => {});
@@ -10,6 +10,9 @@ chrome.runtime.onInstalled?.addListener((details) => {
   chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }).catch(() => {});
   if (details?.reason === 'install') {
     chrome.runtime.openOptionsPage().catch(() => {});
+  }
+  if (details?.reason === 'install' || details?.reason === 'update') {
+    migrateLegacySettings().catch(() => {});
   }
   // 未パッケージ拡張の「再読み込み」でも update が発火するため、実際にバージョンが変わったときだけクリアする
   if (details?.reason === 'update' && details.previousVersion !== chrome.runtime.getManifest().version) {
@@ -42,10 +45,6 @@ const {
 
 const EGOV_API_V2_BASE = 'https://laws.e-gov.go.jp/api/2';
 const liteLawLoadPromises = new Map();
-// Old Lite entries lack download metadata and cannot obey the new policy.
-for (const name of ['egov-lite-law-xml-v1', 'egov-lite-law-xml-v2', 'egov-lite-law-xml-v3']) {
-  caches.delete(name).catch(() => {});
-}
 // Chromeウェブストア一般公開版では、Google Drive同期に必要な identity / alarms 権限の
 // 利用目的説明と外部API運用が必要になるため、同期機能を停止して権限も要求しない。
 // 将来再公開する場合は、manifestの権限・OAuth設定・Google APIホスト権限も併せて戻すこと。
@@ -70,14 +69,21 @@ const GOOGLE_DRIVE_SYNC_KEYS = Object.freeze({
   syncHighlights: 'googleDriveSyncHighlightsEnabled',
   highlightRecords: 'googleDriveHighlightRecordState',
 });
-if (!GOOGLE_DRIVE_SYNC_AVAILABLE) {
+async function migrateLegacySettings() {
+  const migrationKey = 'legacyLawCacheAndDriveMigrated';
+  const stored = await chrome.storage.local.get(migrationKey);
+  if (stored[migrationKey]) return;
+  // Old Lite entries lack the download metadata required by the current policy.
+  await Promise.all(['egov-lite-law-xml-v1', 'egov-lite-law-xml-v2', 'egov-lite-law-xml-v3']
+    .map((name) => caches.delete(name)));
   // 以前のテスト版で同期をONにしていた端末でも、更新後に同期済み状態を表示しない。
   // お気に入り・条文ブックマーク・ハイライト・メモ本体のローカルデータは保持する。
-  chrome.storage.local.set({
+  await chrome.storage.local.set(GOOGLE_DRIVE_SYNC_AVAILABLE ? { [migrationKey]: true } : {
     [GOOGLE_DRIVE_SYNC_KEYS.enabled]: false,
     [GOOGLE_DRIVE_SYNC_KEYS.accountEmail]: '',
     [GOOGLE_DRIVE_SYNC_KEYS.lastError]: '',
-  }).catch(() => {});
+    [migrationKey]: true,
+  });
 }
 const GOOGLE_DRIVE_FAVORITE_STORAGE_KEYS = ['favorites', 'favFolders', 'folderCollapsed', 'articleBookmarks'];
 let applyingGoogleDriveFavorites = false;
@@ -1050,8 +1056,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message?.type === 'egov-invalidate-law-references') {
-    const request = globalThis.EgovShared.REVERSE_REFERENCE_SOURCE === 'api'
-      ? globalThis.EgovInyoApi.invalidate(message.context) : Promise.resolve();
+    const request = Promise.all([
+      globalThis.EgovDefinitionCacheStore.invalidate(message.context),
+      globalThis.EgovShared.REVERSE_REFERENCE_SOURCE === 'api'
+        ? globalThis.EgovInyoApi.invalidate(message.context) : Promise.resolve(),
+    ]);
     request.then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
@@ -1077,7 +1086,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if ((message?.type === 'egov-prefetch-lite-law' || message?.type === 'egov-load-lite-law') && message.lawId) {
     loadAndCacheLiteLaw(message.lawId, message.revisionId || '', message.force === true)
-      .then((result) => sendResponse({ ok: true, ...result }))
+      .then((result) => sendResponse(message.type === 'egov-prefetch-lite-law' ? { ok: true } : { ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: error?.message || String(error || '') }));
     return true;
   }

@@ -1,0 +1,78 @@
+{
+  "date": "2026-11-21T11:30:52.283Z",
+  "browser": "158.0.8127.36",
+  "repetitions": 5,
+  "warmups": 1,
+  "notes": [
+    "No network; law rendering excluded; independent feature runs on clean DOM.",
+    "Definition timings are active synchronous processing, not idle scheduling or painting.",
+    "Lite full marking is entire-law scrolling work, not initial viewport latency; visible marking is also measured.",
+    "Reverse timings include current async scheduling. Internal-law scope only; API data already cached separately.",
+    "Local-rule internal reference rows are empty in the current shared collector; zero-mark rows are not evidence of reverse-link acceleration.",
+    "Native HTML is mounted with extension CSS, without the e-Gov application shell/site stylesheet. This is an isolated benchmark, not a live-site trace.",
+    "Browser idle scheduling varies substantially; retain all samples and interpret medians, not a single slow run.",
+    "Cache hit prototypes include real Cache Storage read/JSON parse and definition element rebinding.",
+    "Position replay is an experimental prototype on identical DOM; output equality checked. No production changes.",
+    "Warm local Cache Storage, no extension messaging or production version validation. No whole-page-load speed claim.",
+    "Diagnostic reverse-only run: baseline/cache order alternates; DOM CPU measures target lookup and link mutation only, not indexing/analysis or total CPU."
+  ],
+  "results": [
+    {
+      "mode": "normal",
+      "title": "会社法",
+      "lawId": "417AC0000000086",
+      "referenceTargets": 2895,
+      "bytes": 4881378,
+      "samples": [
+        {
+          "readMs": 29.699999999254942,
+          "hitMs": 5693.89999999851,
+          "hitDomCpuMs": 54.99999999254942,
+          "analyzeMs": 5558.10000000149,
+          "baseMs": 6061.20000000298,
+          "baseDomCpuMs": 60.69999998435378
+        },
+        {
+          "analyzeMs": 230.39999999850988,
+          "baseMs": 3390.800000000745,
+          "baseDomCpuMs": 59.900000002235174,
+          "readMs": 14.199999999254942,
+          "hitMs": 5997.29999999702,
+          "hitDomCpuMs": 49.899999998509884
+        },
+        {
+          "readMs": 14.700000002980232,
+          "hitMs": 5415.300000000745,
+          "hitDomCpuMs": 54.49999999254942,
+          "analyzeMs": 5050.599999997765,
+          "baseMs": 5481.10000000149,
+          "baseDomCpuMs": 57.80000001564622
+        },
+        {
+          "analyzeMs": 221.29999999701977,
+          "baseMs": 3145.300000000745,
+          "baseDomCpuMs": 57.100000001490116,
+          "readMs": 16.899999998509884,
+          "hitMs": 6329.5,
+          "hitDomCpuMs": 54.900000009685755
+        },
+        {
+          "readMs": 18.5,
+          "hitMs": 5648.300000000745,
+          "hitDomCpuMs": 64.50000001862645,
+          "analyzeMs": 5135.39999999851,
+          "baseMs": 5665.89999999851,
+          "baseDomCpuMs": 57.099999994039536
+        }
+      ],
+      "median": {
+        "readMs": 16.899999998509884,
+        "hitMs": 5693.89999999851,
+        "hitDomCpuMs": 54.900000009685755,
+        "analyzeMs": 5050.599999997765,
+        "baseMs": 5481.10000000149,
+        "baseDomCpuMs": 57.80000001564622
+      }
+    }
+  ]
+}

@@ -218,8 +218,11 @@ test('all four definition patterns survive deferred candidate creation', async t
 test('definition extraction yields, cancels on disable, and discards old law work', async t => {
   const page = await openViewer(t);
   await page.evaluate(xml => liteTest.renderLawXml(xml), fixture());
+  // Cache lookup is asynchronous; stop before flushing extraction work.
+  await page.evaluate(() => flushIdle(1));
+  await page.waitForFunction(() => idleQueue.length > 0);
   const intermediate = await page.evaluate(() => {
-    flushIdle(2);
+    flushIdle(1);
     return { terms: liteTest.state().terms, pending: idleQueue.length };
   });
   assert.deepEqual(intermediate.terms, []);
@@ -228,6 +231,7 @@ test('definition extraction yields, cancels on disable, and discards old law wor
   assert.deepEqual(await page.evaluate(() => liteTest.state().terms), []);
   await page.evaluate(() => { liteTest.setEnabled(true); liteTest.applyLiteDefinitionTooltips(); flushIdle(1); });
   await page.evaluate(xml => { liteTest.renderLawXml(xml); flushIdle(); }, fixture(4, '更新対象'));
+  await page.waitForFunction(() => { flushIdle(); return liteTest.state().terms.includes('更新対象'); });
   assert.deepEqual(await page.evaluate(() => liteTest.state().terms), ['更新対象']);
   const definitionButton = page.locator('#definition-links-button');
   await page.keyboard.press('Alt+d');
@@ -256,6 +260,7 @@ test('the article bookmark gutter can be clicked outside the article box', async
 test('external bookmark changes preserve buttons and focus; failed save rolls back', async t => {
   const page = await openViewer(t);
   await page.evaluate(xml => liteTest.renderLawXml(xml), fixture(4));
+  await page.locator('.lite-bookmark-gutter').first().waitFor({ state: 'attached' });
   const result = await page.evaluate(async () => {
     await liteTest.renderLiteArticleBookmarkGutters();
     const buttons = [...document.querySelectorAll('.lite-bookmark-gutter')];
@@ -277,6 +282,41 @@ test('external bookmark changes preserve buttons and focus; failed save rolls ba
     return { preserved, focused, marked, replacedNodes, saved, rolledBack: target.classList.contains('is-bookmarked') };
   });
   assert.deepEqual(result, { preserved: true, focused: true, marked: true, replacedNodes: 0, saved: false, rolledBack: true });
+});
+
+test('an offscreen unmarked Lite bookmark gutter is created when its article enters view', async t => {
+  const page = await openViewer(t);
+  await page.evaluate(xml => liteTest.renderLawXml(xml), fixture(60));
+  await page.locator('.lite-bookmark-gutter[data-bookmark-target-key="1"]').waitFor({ state: 'attached' });
+  const lastGutter = page.locator('.lite-bookmark-gutter[data-bookmark-target-key="60"]');
+  assert.equal(await lastGutter.count(), 0);
+  await page.locator('.law-article[data-article-num="60"]').scrollIntoViewIfNeeded();
+  await lastGutter.waitFor({ state: 'attached' });
+  assert.equal(await lastGutter.count(), 1);
+});
+
+test('removing a Lite favorite cancels its pending scroll save and detaches the listener', async t => {
+  const lawId = '123456789012';
+  const page = await openViewer(t);
+  await page.evaluate(xml => liteTest.renderLawXml(xml), fixture(60));
+  await page.locator('.lite-bookmark-gutter').first().waitFor({ state: 'attached' });
+  await page.evaluate(async lawId => {
+    await chrome.storage.local.set({ favorites: [{ lawId }] });
+  }, lawId);
+  await page.locator('#favorite-button.is-favorite').waitFor({ state: 'attached' });
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event('scroll'));
+    await chrome.storage.local.set({ favorites: [] });
+    const get = chrome.storage.local.get;
+    window.favoriteReads = 0;
+    chrome.storage.local.get = async keys => {
+      if (keys?.includes('favorites')) favoriteReads++;
+      return get(keys);
+    };
+    window.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForTimeout(450);
+  assert.equal(await page.evaluate(() => favoriteReads), 0);
 });
 
 test('relative references stay within main/supplementary provisions', async t => {

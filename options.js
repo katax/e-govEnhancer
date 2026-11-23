@@ -14,6 +14,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const smoothToggle = document.getElementById('smoothScrollToggle');
   const liteModeDefaultToggle = document.getElementById('liteModeDefaultToggle');
   const hideLawSidebarDefaultToggle = document.getElementById('hideLawSidebarDefaultToggle');
+  const sectionHeaderToggles = {
+    sectionHeaderColorEnabled: document.getElementById('sectionHeaderColorToggle'),
+    sectionHeaderStickyEnabled: document.getElementById('sectionHeaderStickyToggle'),
+  };
   const cacheCapacityInput = document.getElementById('normalResponseCacheCapacity');
   const cacheCapacityStatus = document.getElementById('normalResponseCacheCapacityStatus');
   const cacheFrequencySelect = document.getElementById('normalResponseCacheFrequency');
@@ -130,6 +134,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     'scrollBehavior',
     'liteModeDefault',
     'hideLawSidebarDefault',
+    ...Object.keys(sectionHeaderToggles),
     NORMAL_RESPONSE_CACHE_LIMITS.storageKey,
     NORMAL_RESPONSE_CACHE_FREQUENCY_KEY,
     'textHighlightsEnabled',
@@ -161,10 +166,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     googleDriveFavoritesLastError,
     googleDriveSyncFavoritesEnabled,
     googleDriveSyncHighlightsEnabled,
+    ...sectionHeaderSettings
   }) => {
     smoothToggle.checked = (scrollBehavior === 'smooth');
     liteModeDefaultToggle.checked = (typeof liteModeDefault === 'boolean') ? liteModeDefault : false;
     hideLawSidebarDefaultToggle.checked = (typeof hideLawSidebarDefault === 'boolean') ? hideLawSidebarDefault : false;
+    for (const [key, toggle] of Object.entries(sectionHeaderToggles)) {
+      toggle.checked = sectionHeaderSettings[key] !== false;
+    }
     cacheCapacityInput.value = normalizeNormalResponseCacheCapacity(normalResponseCacheCapacityMiB);
     cacheFrequencySelect.value = normalizeNormalResponseCacheFrequency(normalResponseCacheFrequency);
     textHighlightsEnabledToggle.checked = textHighlightsEnabled !== false;
@@ -785,6 +794,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     persistLocal({ hideLawSidebarDefault: hideLawSidebarDefaultToggle.checked });
   });
 
+  for (const [key, toggle] of Object.entries(sectionHeaderToggles)) {
+    toggle.addEventListener('change', async () => {
+      const enabled = toggle.checked;
+      toggle.disabled = true;
+      try {
+        if (!await persistLocal({ [key]: enabled })) toggle.checked = !enabled;
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+  }
+
   textHighlightsEnabledToggle.addEventListener('change', async () => {
     const saved = await persistLocal({ textHighlightsEnabled: textHighlightsEnabledToggle.checked });
     if (saved) runReloadLawTabs();
@@ -922,8 +943,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !Object.values(GOOGLE_DRIVE_SYNC_KEYS).some((key) => changes[key])) return;
-    refreshGoogleDriveSyncState().catch(() => {});
+    if (area !== 'local') return;
+    for (const [key, toggle] of Object.entries(sectionHeaderToggles)) {
+      if (changes[key]) toggle.checked = changes[key].newValue !== false;
+    }
+    if (Object.values(GOOGLE_DRIVE_SYNC_KEYS).some((key) => changes[key])) {
+      refreshGoogleDriveSyncState().catch(() => {});
+    }
   });
 
   exportFavoritesBtn.addEventListener('click', () => {

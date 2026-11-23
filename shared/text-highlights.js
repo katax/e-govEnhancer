@@ -826,39 +826,11 @@
       element.style.top = `${Math.max(padding, top)}px`;
     }
 
-    function getHitTestEntries() {
-      if (hitTestCache) return hitTestCache;
-      const entries = [];
-      Object.entries(rangesByColor).forEach(([colorKey, colorRanges]) => {
-        colorRanges.forEach((range) => {
-          if (!range.startContainer?.isConnected || !range.endContainer?.isConnected) return;
-          entries.push({
-            colorKey,
-            range,
-            rects: Array.from(range.getClientRects()),
-            sequence: rangeSequences.get(range) || 0,
-          });
-        });
-      });
-      hitTestCache = entries;
-      return entries;
-    }
-
-    function findAtPoint(clientX, clientY) {
-      const caret = document.caretPositionFromPoint?.(clientX, clientY);
-      const fallback = !caret ? document.caretRangeFromPoint?.(clientX, clientY) : null;
-      const node = caret?.offsetNode || fallback?.startContainer;
-      const offset = caret?.offset ?? fallback?.startOffset;
-      if (!node || !Number.isInteger(offset)) return null;
-      const matches = [];
-      getHitTestEntries().forEach((entry) => {
-        if (!entry.rects.some((rect) => clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom)) return;
-        try {
-          if (entry.range.comparePoint(node, offset) === 0) matches.push(entry);
-        } catch (_) {}
-      });
-      matches.sort((first, second) => second.sequence - first.sequence);
-      return matches[0] || null;
+    function findAtPoint(clientX, clientY, memoOnly = false) {
+      hitTestCache ||= globalThis.EgovShared.createHighlightHitIndex(rangesByColor,
+        range => rangeSequences.get(range));
+      return hitTestCache(clientX, clientY, memoOnly
+        ? range => !!records.get(rangeRecordIds.get(range))?.m : null);
     }
 
     function showMemoEditor({ focus = false } = {}) {
@@ -1217,7 +1189,7 @@
             clearHover();
             return;
           }
-          const source = findAtPoint(point.clientX, point.clientY);
+          const source = findAtPoint(point.clientX, point.clientY, true);
           const record = source ? records.get(rangeRecordIds.get(source.range)) : null;
           if (!record?.m) {
             clearHover();
@@ -1234,7 +1206,7 @@
             hoverTimer = 0;
             pendingHoverId = '';
             if (!enabled || !hoverPoint || popup) return;
-            const current = findAtPoint(hoverPoint.clientX, hoverPoint.clientY);
+            const current = findAtPoint(hoverPoint.clientX, hoverPoint.clientY, true);
             const currentRecord = current ? records.get(rangeRecordIds.get(current.range)) : null;
             if (currentRecord?.id === record.id) showTooltip(record, current, hoverPoint.clientX, hoverPoint.clientY);
           }, 220);
@@ -1387,7 +1359,6 @@
         else hidePopup();
       });
       document.addEventListener('scroll', () => {
-        hitTestCache = null;
         // Edge-ended drag selections can emit a trailing browser auto-scroll event.
         if (popup && performance.now() - popupOpenedAt < POPUP_SCROLL_GRACE_MS) {
           scheduleTargetOutline();

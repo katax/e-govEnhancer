@@ -75,6 +75,8 @@
   ].filter(([title, id], index, values) =>
     values.findIndex(([candidateTitle]) => candidateTitle === title) === index
   ).sort(([left], [right]) => right.length - left.length);
+  const LOCAL_RULE_REFERENCE_PATTERNS = [...LOCAL_RULE_REFERENCE_RULES, ...LOCAL_RULE_REFERENCE_LAWS]
+    .map(([title, id]) => [new RegExp(`${escapeRegExp(title)}(?:（[^）]*）)?$`), id]);
   const localRuleSlug = params.get('localRule') || '';
   const localRule = LOCAL_RULES[localRuleSlug] || null;
   const lawId = localRule?.id || params.get('lawId') || '';
@@ -190,13 +192,16 @@
   let textHighlightsEnabled = true;
   let favoriteScrollSaveTimer = 0;
   let favoriteScrollRestoreStarted = false;
-  let favoriteScrollPersistenceSetup = false;
+  let favoriteScrollListeners = null;
+  let favoriteButtonRefresh = 0;
   let articleBookmarksCache = [];
   let articleBookmarksLoaded = false;
   let liteProvisionItemsCache = null;
   let articleBookmarkRenderVersion = 0;
   let articleBookmarkGutterSignature = '';
   const articleBookmarkGutterButtons = new Map();
+  let articleBookmarkGutterObserver = null;
+  const pendingBookmarkGutters = new Map();
   const articleBookmarkToggleLocks = new Set();
   const articleBookmarkLastToggleAt = new Map();
   let articleBookmarkGuttersDirty = false;
@@ -278,6 +283,7 @@
   function applyFontSize(value) {
     const next = VALID_FONT_SIZES.has(String(value)) ? String(value) : '2';
     document.body.dataset.fontSize = next;
+    syncLawHeadingStickyOffsets();
     fontSizeSelect.value = next;
     textHighlightController?.layoutChanged();
   }
@@ -290,6 +296,7 @@
     }
     document.body.dataset.contentWidth = next;
     contentWidthSelect.value = next;
+    syncLawHeadingStickyOffsets();
     textHighlightController?.layoutChanged();
     refreshReferenceViewerPopupLayout();
     return true;
@@ -371,6 +378,8 @@
 
   chrome.storage.local.get([
     'scrollBehavior',
+    'sectionHeaderColorEnabled',
+    'sectionHeaderStickyEnabled',
     LITE_FONT_SIZE_KEY,
     LITE_CONTENT_WIDTH_KEY,
     'lawRefClickEnabled',
@@ -381,6 +390,8 @@
     EXTERNAL_REFERENCES_AUTO_ENABLE_KEY,
     ARTICLE_BOOKMARKS_STORAGE_KEY,
   ]).then((stored) => {
+    document.documentElement.toggleAttribute('data-egov-section-header-color-off', stored.sectionHeaderColorEnabled === false);
+    document.documentElement.toggleAttribute('data-egov-section-header-sticky-off', stored.sectionHeaderStickyEnabled === false);
     applyFontSize(stored[LITE_FONT_SIZE_KEY]);
     applyContentWidth(stored[LITE_CONTENT_WIDTH_KEY]);
     if (stored.scrollBehavior === 'smooth') scrollBehavior = 'smooth';
@@ -397,6 +408,14 @@
     syncViewerToggleButtons();
   }).catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.sectionHeaderColorEnabled) {
+      document.documentElement.toggleAttribute('data-egov-section-header-color-off', changes.sectionHeaderColorEnabled.newValue === false);
+      syncLawHeadingStickyOffsets();
+    }
+    if (area === 'local' && changes.sectionHeaderStickyEnabled) {
+      document.documentElement.toggleAttribute('data-egov-section-header-sticky-off', changes.sectionHeaderStickyEnabled.newValue === false);
+      syncLawHeadingStickyOffsets();
+    }
     if (area === 'local' && changes.scrollBehavior) {
       scrollBehavior = changes.scrollBehavior.newValue === 'smooth' ? 'smooth' : 'instant';
     }
@@ -433,8 +452,8 @@
       setTextHighlightsEnabled(changes[TEXT_HIGHLIGHTS_ENABLED_KEY].newValue !== false, { notify: false });
     }
     if (area === 'local' && changes.favorites) {
-      refreshFavoriteButton();
-      setupLiteFavoriteScrollPersistence();
+      const favorites = changes.favorites.newValue;
+      refreshFavoriteButton(Array.isArray(favorites) ? favorites : []);
     }
     if (area === 'local' && changes[ARTICLE_BOOKMARKS_STORAGE_KEY]) {
       articleBookmarksCache = normalizeArticleBookmarks(changes[ARTICLE_BOOKMARKS_STORAGE_KEY].newValue);
@@ -661,13 +680,8 @@
 
   function resolveLocalRuleReferenceLawId(text, index, previousLawId = '') {
     const prefix = String(text || '').slice(Math.max(0, index - 260), index).replace(/\s+/g, '');
-    for (const [title, targetRuleId] of LOCAL_RULE_REFERENCE_RULES) {
-      const escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`${escapedTitle}(?:（[^）]*）)?$`).test(prefix)) return targetRuleId;
-    }
-    for (const [title, targetLawId] of LOCAL_RULE_REFERENCE_LAWS) {
-      const escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`${escapedTitle}(?:（[^）]*）)?$`).test(prefix)) return targetLawId;
+    for (const [pattern, targetLawId] of LOCAL_RULE_REFERENCE_PATTERNS) {
+      if (pattern.test(prefix)) return targetLawId;
     }
     if (/同法(?:（[^）]*）)?$/.test(prefix)) return previousLawId;
     if (/(?:旧法|新法)(?:（[^）]*）)?$/.test(prefix)) return '';
@@ -971,7 +985,19 @@
     if (tag === 'Paragraph') return renderParagraph(el, '', getLiteProvisionScope(el));
     if (tag === 'Item') return renderItem(el, '', '', getLiteProvisionScope(el));
     if (/^Subitem\d+$/.test(tag)) return renderSubitem(el, '', '', '', getLiteProvisionScope(el));
-    if (/Title$|Label$/.test(tag)) return renderTitle(el);
+    if (/Title$|Label$/.test(tag)) {
+      const stickyHeadingClasses = {
+        PartTitle: 'law-part-heading',
+        ChapterTitle: 'law-chapter-heading',
+        SectionTitle: 'law-section-heading',
+        SubsectionTitle: 'law-subsection-heading',
+        DivisionTitle: 'law-division-heading',
+        SupplProvisionLabel: 'law-supplement-heading',
+      };
+      const stickyHeadingClass = stickyHeadingClasses[tag];
+      const headingClass = stickyHeadingClass ? `law-heading law-sticky-heading ${stickyHeadingClass}` : 'law-heading';
+      return renderTitle(el, headingClass);
+    }
     if (tag === 'Sentence' || /Sentence$/.test(tag)) return renderTextBlock(el);
     const childrenHtml = childElements(el)
       .filter((child) => child.tagName !== 'LawNum' && child.tagName !== 'LawBody')
@@ -1073,11 +1099,17 @@
       for (const child of childElements(node)) {
         const titleEl = childElements(child).find((el) => /Title$|Label$/.test(el.tagName));
         const title = getNodeText(titleEl);
-        const range = getNodeText(firstChildOfTag(child, 'ArticleRange'));
+        const range = globalThis.EgovShared.formatTocArticleNumbers(getNodeText(firstChildOfTag(child, 'ArticleRange')));
         const match = range.match(/第?([一二三四五六七八九十百千〇零0-9]+)条/);
         const articleNum = match ? kanjiToNumber(match[1]) : '';
-        if (title) tocItems.push({ text: range ? `${title} ${range}` : title, articleNum, level });
+        const item = title ? { text: range ? `${title} ${range}` : title, articleNum, level } : null;
+        if (item) tocItems.push(item);
+        const descendantStart = tocItems.length;
         walk(child, level + 1);
+        // Containers without their own ArticleRange lead to their first descendant.
+        if (item && !item.articleNum) {
+          item.articleNum = tocItems.slice(descendantStart).find((entry) => entry.articleNum)?.articleNum || '';
+        }
       }
     };
     walk(tocEl, 0);
@@ -1306,7 +1338,7 @@
     };
   }
 
-  function markDefinedTermsInArticle(article, matcher) {
+  function markDefinedTermsInArticle(article, matcher, cachePlan = null) {
     if (!(article instanceof Element) || !matcher) return 0;
     const { byTerm, pattern } = matcher;
     const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT, {
@@ -1322,6 +1354,7 @@
     const nodes = [];
     let node;
     while ((node = walker.nextNode())) nodes.push(node);
+    const cachePositions = cachePlan ? globalThis.EgovDefinitionCache.positions(article, nodes) : null;
     let markedCount = 0;
 
     for (const textNode of nodes) {
@@ -1329,6 +1362,7 @@
       const fragment = document.createDocumentFragment();
       let lastIndex = 0;
       let changed = false;
+      const matches = [];
       pattern.lastIndex = 0;
       let match;
       while ((match = pattern.exec(text))) {
@@ -1347,8 +1381,10 @@
         lastIndex = end;
         changed = true;
         markedCount += 1;
+        if (cachePlan) matches.push({start, end, term});
       }
       if (!changed) continue;
+      if (cachePlan) cachePlan.push({path:cachePositions.get(textNode), text, matches});
       if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
       textNode.parentNode.replaceChild(fragment, textNode);
     }
@@ -1358,17 +1394,29 @@
   function scheduleNextLiteDefinitionArticle(generation = liteDefinitionGeneration) {
     if (liteDefinitionMarkWorkScheduled || !liteDefinitionMarkQueue.size) return;
     liteDefinitionMarkWorkScheduled = true;
-    runWhenIdle(() => {
+    runWhenIdle(async () => {
       if (generation !== liteDefinitionGeneration) return;
-      liteDefinitionMarkWorkScheduled = false;
-      if (!liteDefTooltipEnabled || !liteDefinitionMatcher) return;
-      const article = liteDefinitionMarkQueue.values().next().value;
-      if (article) liteDefinitionMarkQueue.delete(article);
-      if (article?.isConnected && !liteDefinitionMarkedArticles.has(article)) {
-        liteDefinitionMarkedArticles.add(article);
-        markDefinedTermsInArticle(article, liteDefinitionMatcher);
+      try {
+        if (!liteDefTooltipEnabled || !liteDefinitionMatcher) return;
+        const article = liteDefinitionMarkQueue.values().next().value;
+        if (article) liteDefinitionMarkQueue.delete(article);
+        if (article?.isConnected && !liteDefinitionMarkedArticles.has(article)) {
+          const session = liteDefinitionCacheSession;
+          const restored = session ? await session.apply(article, article.id, liteDefinitionMap, 'lite-defined-term', shouldSkipDefinitionTextNode).catch(() => null) : null;
+          if (generation !== liteDefinitionGeneration || !liteDefTooltipEnabled || !article.isConnected) return;
+          liteDefinitionMarkedArticles.add(article);
+          if (restored?.count == null) {
+            const plan = session ? [] : null;
+            markDefinedTermsInArticle(article, liteDefinitionMatcher, plan);
+            if (session && restored) session.setPart(article.id, restored.signature, plan);
+          }
+        }
+      } finally {
+        if (generation === liteDefinitionGeneration) {
+          liteDefinitionMarkWorkScheduled = false;
+          scheduleNextLiteDefinitionArticle(generation);
+        }
       }
-      scheduleNextLiteDefinitionArticle(generation);
     }, 180);
   }
 
@@ -1407,7 +1455,9 @@
     });
   }
 
+  let liteDefinitionCacheSession = null;
   function clearLiteDefinitionTooltips() {
+    liteDefinitionCacheSession = null;
     liteDefinitionApplyGeneration += 1;
     liteDefinitionGeneration += 1;
     liteDefinitionObserver?.disconnect();
@@ -1421,12 +1471,25 @@
     unwrapElements('.lite-defined-term');
   }
 
-  function applyLiteDefinitionTooltips() {
+  async function applyLiteDefinitionTooltips() {
     clearLiteDefinitionTooltips();
     if (!liteDefTooltipEnabled || !contentEl.querySelector('.law-article')) return;
     const startedAt = performance.now();
     const generation = liteDefinitionGeneration;
     const applyGeneration = liteDefinitionApplyGeneration;
+    const isCurrent = () => generation === liteDefinitionGeneration && applyGeneration === liteDefinitionApplyGeneration && liteDefTooltipEnabled;
+    const context = referenceLawContext?.mode === 'local'
+      ? {...referenceLawContext, view:localRuleSlug} : referenceLawContext;
+    const session = await globalThis.EgovDefinitionCache?.open(contentEl, context, isCurrent).catch(() => null);
+    if (!isCurrent()) return;
+    liteDefinitionCacheSession = session;
+    const cachedDefinitions = session?.definitions();
+    if (cachedDefinitions) {
+      liteDefinitionMap = cachedDefinitions;
+      liteDefinitionMatcher = createLiteDefinitionMatcher(liteDefinitionMap);
+      observeLiteDefinitionArticles();
+      return;
+    }
     const extraction = extractDefinitions();
     const step = (deadline) => {
       if (generation !== liteDefinitionGeneration || applyGeneration !== liteDefinitionApplyGeneration || !liteDefTooltipEnabled) return;
@@ -1436,6 +1499,7 @@
         const result = extraction.next();
         if (result.done) {
           liteDefinitionMap = result.value;
+          session?.setDefinitions(liteDefinitionMap);
           liteDefinitionMatcher = createLiteDefinitionMatcher(liteDefinitionMap);
           observeLiteDefinitionArticles();
           console.debug(`[e-Gov Enhancer] Lite 定義用語ガイド: extract ${(performance.now() - startedAt).toFixed(1)}ms (${liteDefinitionMap.size} terms / lazy marking)`);
@@ -1457,6 +1521,35 @@
     }, 900);
   }
 
+  function syncLawHeadingStickyOffsets() {
+    if (document.documentElement.hasAttribute('data-egov-section-header-sticky-off')) return;
+    const header = document.querySelector('.viewer-header');
+    const headerIsVisible = header && header.getClientRects().length > 0;
+    const headerHeight = headerIsVisible && document.body.dataset.compareMode !== 'on'
+      ? header.getBoundingClientRect().height
+      : 0;
+    const headingSelectors = [
+      '.law-part-heading',
+      '.law-chapter-heading',
+      '.law-section-heading',
+      '.law-subsection-heading',
+      '.law-division-heading',
+      '.law-supplement-heading',
+    ];
+    const directHeadingSelector = `:scope > ${headingSelectors.join(', :scope > ')}`;
+
+    contentEl.querySelectorAll('.law-sticky-heading').forEach((heading) => {
+      let stickyTop = headerHeight;
+      let ancestor = heading.parentElement?.parentElement;
+      while (ancestor && contentEl.contains(ancestor)) {
+        const ancestorHeading = ancestor.querySelector(directHeadingSelector);
+        if (ancestorHeading) stickyTop += ancestorHeading.getBoundingClientRect().height;
+        ancestor = ancestor.parentElement;
+      }
+      heading.style.setProperty('--law-heading-sticky-top', `${stickyTop}px`);
+    });
+  }
+
   function renderLaw(law, doc) {
     clearLiteDefinitionTooltips();
     const body = law.querySelector('LawBody') || law;
@@ -1472,8 +1565,8 @@
     document.title = lawTitleText;
     metaEl.textContent = lawNumText;
     contentEl.innerHTML = content || '<p class="viewer-error">表示できる条文が見つかりませんでした。</p>';
-    liteProvisionItemsCache = null;
-    articleBookmarkGutterButtons.clear();
+    syncLawHeadingStickyOffsets();
+    resetLiteArticleBookmarkGutters();
     parenthesesWrapped = false;
     parenSeq = 0;
     activeParenGroup = '';
@@ -1616,6 +1709,7 @@
 
   async function loadLaw() {
     const generation = ++lawLoadGeneration;
+    resetLiteArticleBookmarkGutters();
     referenceLawContext = null;
     referenceAnalysisGeneration++;
     globalThis.EgovLawUpdates.setButtonState(document.getElementById('lite-redownload-button'), false);
@@ -1926,6 +2020,7 @@
     if (normalCacheUrl) return;
     compareMode = typeof force === 'boolean' ? force : !compareMode;
     document.body.dataset.compareMode = compareMode ? 'on' : 'off';
+    syncLawHeadingStickyOffsets();
     compareModeButton.classList.toggle('is-active', compareMode);
     contentWidthSelect.disabled = compareMode;
     if (compareMode) {
@@ -1953,18 +2048,22 @@
     }
     function show() {
       if (!history.length) return;
-      index = Math.max(0, index);
       render();
       dropdown.classList.add('is-visible');
     }
-    function hide() {
-      dropdown.classList.remove('is-visible');
+    function clearSelection() {
+      if (index < 0) return;
       index = -1;
       render();
     }
+    function hide() {
+      dropdown.classList.remove('is-visible');
+      clearSelection();
+    }
     function move(delta) {
       if (!history.length) return;
-      index = (Math.max(0, index) + delta + history.length) % history.length;
+      if (index < 0) index = delta > 0 ? 0 : history.length - 1;
+      else index = (index + delta + history.length) % history.length;
       render();
     }
     function current() {
@@ -1978,7 +2077,7 @@
       hide();
       onSelect(value);
     });
-    return { show, hide, move, current, isVisible: () => dropdown.classList.contains('is-visible') };
+    return { show, hide, move, current, clearSelection, isVisible: () => dropdown.classList.contains('is-visible') };
   }
 
   function findJumpTarget(key) {
@@ -2045,7 +2144,7 @@
     clearTimeout(jumpIndicatorTimer);
     jumpIndicatorTimer = setTimeout(() => {
       ind.style.opacity = '0';
-      setTimeout(() => { ind.style.display = 'none'; }, 400);
+      jumpIndicatorTimer = setTimeout(() => { ind.style.display = 'none'; }, 400);
     }, 2500);
   }
 
@@ -2056,7 +2155,7 @@
     // 長い項では画面の25%位置が配下の号に入ることがあるため、
     // ジャンプ直後のSpaceは表示位置ではなく明示された条・項・号を対象にする。
     keyboardBookmarkTargetId = target.id || '';
-    scrollToElement(target, 'start');
+    scrollToProvisionJumpTarget(target);
     setTimeout(() => flashJumpTarget(target), scrollBehavior === 'smooth' ? 220 : 0);
     if (record) pushJumpHistory(key);
     showJumpHistoryIndicator();
@@ -2945,7 +3044,7 @@
       baseUrl: sourceUrl || location.href,
     }, isCurrent);
     if (!isCurrent()) return false;
-    const merged = await work.mergeLawReferencesAsync([externalReferences, internalReferences], isCurrent);
+    const merged = await work.mergeChangedLawReferencesAsync(externalReferences, internalReferences, isCurrent);
     if (!isCurrent()) return false;
     return applyReferenceLinksForLaw(merged, { isCurrent });
   }
@@ -3023,6 +3122,7 @@
       }
     }, true);
     window.addEventListener('resize', () => {
+      syncLawHeadingStickyOffsets();
       if (!referenceViewerPopups.size || referenceViewerLayoutFrame) return;
       referenceViewerLayoutFrame = requestAnimationFrame(() => {
         referenceViewerLayoutFrame = 0;
@@ -3063,7 +3163,8 @@
     runWhenIdle(() => {
       const directTarget = document.getElementById(rawHash);
       if (directTarget) {
-        scrollToElement(directTarget, 'start');
+        if (directTarget.closest('.law-article')) scrollToProvisionJumpTarget(directTarget);
+        else scrollToElement(directTarget, 'start');
         flashJumpTarget(directTarget);
         return;
       }
@@ -3129,6 +3230,25 @@
     el.scrollIntoView({ behavior: scrollBehavior, block });
   }
 
+  function scrollToProvisionJumpTarget(target) {
+    const pane = compareMode && leftPaneEl.contains(target) ? leftPaneEl : null;
+    const viewportHeight = pane ? pane.clientHeight : window.innerHeight;
+    const viewportTop = pane ? pane.getBoundingClientRect().top + pane.clientTop : 0;
+    let coveredHeight = pane ? 0 : (document.querySelector('.viewer-header')?.getBoundingClientRect().height ?? 0);
+
+    if (!document.documentElement.hasAttribute('data-egov-section-header-sticky-off')) {
+      for (let ancestor = target.parentElement; ancestor && ancestor !== contentEl; ancestor = ancestor.parentElement) {
+        const heading = ancestor.querySelector(':scope > .law-sticky-heading');
+        if (heading) coveredHeight += heading.getBoundingClientRect().height;
+      }
+    }
+
+    const offset = Math.max(viewportHeight * 0.25, coveredHeight + 8);
+    const scrollTop = pane ? pane.scrollTop : window.scrollY;
+    const top = target.getBoundingClientRect().top - viewportTop + scrollTop - offset;
+    (pane ?? window).scrollTo({ top: Math.max(0, top), behavior: scrollBehavior });
+  }
+
   function getLiteFavoriteScrollTarget() {
     return compareMode ? leftPaneEl : window;
   }
@@ -3168,10 +3288,12 @@
   }
 
   async function updateLiteFavoriteLocation() {
-    if (!lawId) return;
+    const listeners = favoriteScrollListeners;
+    if (!listeners) return;
     const locationRecord = getCurrentLiteFavoriteLocation();
     if (!locationRecord) return;
     const favorites = await getFavorites();
+    if (listeners !== favoriteScrollListeners) return;
     const index = favorites.findIndex((favorite) => favorite.lawId === lawId);
     if (index < 0) return;
     const offset = Math.round(locationRecord.offset * 10000) / 10000;
@@ -3193,25 +3315,27 @@
     }, 400);
   }
 
-  async function setupLiteFavoriteScrollPersistence() {
-    if (favoriteScrollPersistenceSetup || !lawId) return;
-    favoriteScrollPersistenceSetup = true;
-    const favorites = await getFavorites();
-    if (!favorites.some((favorite) => favorite.lawId === lawId)) {
-      favoriteScrollPersistenceSetup = false;
+  function syncLiteFavoriteScrollPersistence(isFavorite) {
+    if (!isFavorite) {
+      favoriteScrollListeners?.abort();
+      favoriteScrollListeners = null;
+      clearTimeout(favoriteScrollSaveTimer);
+      favoriteScrollSaveTimer = 0;
       return;
     }
-    window.addEventListener('scroll', scheduleLiteFavoriteScrollSave, { passive: true });
-    leftPaneEl.addEventListener('scroll', scheduleLiteFavoriteScrollSave, { passive: true });
-    window.addEventListener('pagehide', () => updateLiteFavoriteLocation(), { once: true });
+    if (favoriteScrollListeners) return;
+    favoriteScrollListeners = new AbortController();
+    const { signal } = favoriteScrollListeners;
+    window.addEventListener('scroll', scheduleLiteFavoriteScrollSave, { passive: true, signal });
+    leftPaneEl.addEventListener('scroll', scheduleLiteFavoriteScrollSave, { passive: true, signal });
+    window.addEventListener('pagehide', updateLiteFavoriteLocation, { signal });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') updateLiteFavoriteLocation();
-    });
+    }, { signal });
   }
 
-  async function restoreLiteFavoriteScrollOnLoad() {
+  function restoreLiteFavoriteScrollOnLoad(favorites) {
     if (!lawId || location.hash) return false;
-    const favorites = await getFavorites();
     const favorite = favorites.find((item) => item.lawId === lawId);
     if (!favorite) return false;
     if (typeof favorite.lastArticleKey === 'string' &&
@@ -3232,9 +3356,16 @@
     if (favoriteScrollRestoreStarted) return;
     favoriteScrollRestoreStarted = true;
     requestAnimationFrame(async () => {
-      await restoreLiteFavoriteScrollOnLoad();
-      setupLiteFavoriteScrollPersistence();
-      favoriteScrollRestoreStarted = false;
+      try {
+        const refresh = favoriteButtonRefresh;
+        const generation = lawLoadGeneration;
+        const favorites = await getFavorites();
+        if (generation !== lawLoadGeneration) return;
+        restoreLiteFavoriteScrollOnLoad(favorites);
+        if (refresh === favoriteButtonRefresh) refreshFavoriteButton(favorites);
+      } finally {
+        favoriteScrollRestoreStarted = false;
+      }
     });
   }
 
@@ -3347,8 +3478,10 @@
     const input = body.querySelector('#lite-article-input');
     const status = body.querySelector('#lite-article-status');
     const hist = buildHistoryDropdown(input, articleHistory, doJump);
+    hist.show();
     input.addEventListener('input', () => {
       input.value = input.value.replace(/[^0-9.\-_\u306e\u30ce\u4e4b]/g, '');
+      hist.clearSelection();
     });
     input.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -3525,21 +3658,46 @@
     renderHistory();
     input.focus();
   }
-  function showTocDialog() {
+  function getNaturalLiteTocFocusIndex() {
+    const current = getArticleAtViewportRatio();
+    if (!current) return 0;
+    const currentTop = current.getBoundingClientRect().top;
+    let best = 0;
+    let bestTop = -Infinity;
+    tocItems.forEach((item, index) => {
+      const target = articleIndex.get(item.articleNum);
+      if (!target) return;
+      const top = target.getBoundingClientRect().top;
+      if (top <= currentTop + 1 && top >= bestTop) {
+        bestTop = top;
+        best = index;
+      }
+    });
+    return best;
+  }
+
+  function showTocDialog(options = {}) {
     if (!tocItems.length) {
       showToast('目次データが存在しない法令です');
       return;
     }
+    const initialIndex = options.initialFocus === 'natural' ? getNaturalLiteTocFocusIndex() : 0;
     const dialog = createDialog('目次', { wide: true });
     const body = dialog.querySelector('.lite-dialog-body');
-    body.innerHTML = `<div class="lite-toc-list">${tocItems.map((item, i) => `<a href="#" data-index="${i}" data-level="${Math.min(item.level, 2)}">${escapeHtml(item.text)}</a>`).join('')}</div>`;
+    body.innerHTML = `<div class="lite-toc-list">${tocItems.map((item, i) => `<a href="#" data-index="${i}" data-level="${item.level}" style="--toc-level: ${item.level}">${escapeHtml(item.text)}</a>`).join('')}</div>`;
     const links = Array.from(body.querySelectorAll('a'));
+    links.forEach((link) => {
+      link.addEventListener('mouseenter', () => {
+        if (link.scrollWidth > link.clientWidth) link.title = link.textContent.trim();
+        else link.removeAttribute('title');
+      });
+    });
     let focused = 0;
-    function focusLink(index) {
+    function focusLink(index, block = 'nearest') {
       links.forEach((link) => link.classList.remove('is-focused'));
       focused = Math.max(0, Math.min(index, links.length - 1));
       links[focused]?.classList.add('is-focused');
-      links[focused]?.scrollIntoView({ block: 'nearest' });
+      links[focused]?.scrollIntoView({ block });
     }
     function activate(index) {
       const item = tocItems[index];
@@ -3559,8 +3717,8 @@
       else if (event.key === 'Escape') { event.preventDefault(); closeDialog(); }
     });
     body.tabIndex = 0;
-    focusLink(0);
-    body.focus();
+    body.focus({ preventScroll: true });
+    focusLink(initialIndex, options.initialFocus === 'natural' ? 'center' : 'nearest');
   }
 
   function getAllProvisionItems() {
@@ -3757,17 +3915,24 @@
   }
 
   function updateLiteBookmarkGutter(item, marked) {
-    let button = articleBookmarkGutterButtons.get(item.targetKey);
-    if (!(button instanceof HTMLButtonElement) || !button.isConnected) {
-      button = Array.from(contentEl.querySelectorAll('.lite-bookmark-gutter'))
-        .find((candidate) => candidate.dataset.bookmarkTargetKey === item.targetKey) || null;
+    if (!contentEl.contains(item.el)) return;
+    const button = articleBookmarkGutterButtons.get(item.targetKey);
+    if (button?.isConnected) {
+      if (button.classList.contains('is-bookmarked') !== marked) applyLiteBookmarkGutterState(button, item, marked);
+    } else if (marked) {
+      createLiteBookmarkGutter(item, true);
+      articleBookmarkGutterObserver?.unobserve(item.el);
+      pendingBookmarkGutters.delete(item.el);
     }
-    if (!(button instanceof HTMLButtonElement)) button = createLiteBookmarkGutter(item, marked);
-    else {
-      articleBookmarkGutterButtons.set(item.targetKey, button);
-      applyLiteBookmarkGutterState(button, item, marked);
-    }
-    return button;
+  }
+
+  function resetLiteArticleBookmarkGutters() {
+    ++articleBookmarkRenderVersion;
+    articleBookmarkGutterObserver?.disconnect();
+    articleBookmarkGutterObserver = null;
+    pendingBookmarkGutters.clear();
+    articleBookmarkGutterButtons.clear();
+    liteProvisionItemsCache = null;
   }
 
   async function renderLiteArticleBookmarkGutters() {
@@ -3779,14 +3944,28 @@
     const markedKeys = new Set(
       bookmarks.filter((bookmark) => bookmark.lawId === lawId).map((bookmark) => bookmark.targetKey)
     );
+    if (!articleBookmarkGutterObserver && typeof IntersectionObserver === 'function') {
+      articleBookmarkGutterObserver = new IntersectionObserver((entries, observer) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const item = pendingBookmarkGutters.get(entry.target);
+          if (!item) continue;
+          pendingBookmarkGutters.delete(entry.target);
+          observer.unobserve(entry.target);
+          if (contentEl.contains(item.el)) createLiteBookmarkGutter(item, false);
+        }
+      });
+    }
     for (const item of getLiteBookmarkProvisionItems()) {
-      if (renderVersion !== articleBookmarkRenderVersion) return;
       const marked = markedKeys.has(item.targetKey);
       const button = articleBookmarkGutterButtons.get(item.targetKey);
-      if (!(button instanceof HTMLButtonElement) || !button.isConnected) {
-        createLiteBookmarkGutter(item, marked);
-      } else if (button.classList.contains('is-bookmarked') !== marked) {
-        applyLiteBookmarkGutterState(button, item, marked);
+      if (marked || button?.isConnected) {
+        updateLiteBookmarkGutter(item, marked);
+      } else if (!articleBookmarkGutterObserver) {
+        createLiteBookmarkGutter(item, false);
+      } else if (!pendingBookmarkGutters.has(item.el)) {
+        pendingBookmarkGutters.set(item.el, item);
+        articleBookmarkGutterObserver.observe(item.el);
       }
     }
   }
@@ -4645,9 +4824,12 @@
     return readFavorites();
   }
 
-  async function refreshFavoriteButton() {
-    const favorites = await getFavorites();
+  async function refreshFavoriteButton(favorites) {
+    const refresh = ++favoriteButtonRefresh;
+    favorites ??= await getFavorites();
+    if (refresh !== favoriteButtonRefresh) return;
     const isFavorite = favorites.some((fav) => fav.lawId === lawId);
+    syncLiteFavoriteScrollPersistence(isFavorite);
     favoriteButton.classList.toggle('is-favorite', isFavorite);
     favoriteButton.textContent = isFavorite ? '★' : '☆';
     favoriteButton.title = isFavorite ? 'お気に入りから削除' : 'お気に入りに追加';
@@ -4663,12 +4845,11 @@
       folderId: null,
     });
     showToast(result.isFavorite ? 'お気に入りに追加しました' : 'お気に入りから削除しました');
-    await persistLocal({ favorites }, { errorLabel: 'お気に入りの保存' });
-    if (result.isFavorite) {
-      setupLiteFavoriteScrollPersistence();
+    const saved = await persistLocal({ favorites }, { errorLabel: 'お気に入りの保存' });
+    await refreshFavoriteButton();
+    if (saved && result.isFavorite) {
       updateLiteFavoriteLocation();
     }
-    refreshFavoriteButton();
   }
 
   document.addEventListener('keydown', (event) => {
@@ -4757,7 +4938,7 @@
     if (lower === 'g') { event.preventDefault(); toggleParenMode('flat'); return; }
     if (lower === 'e') { event.preventDefault(); toggleExternalReferenceLinks(); return; }
     if (lower === 'a') { event.preventDefault(); showArticleLinkDialog(); return; }
-    if (lower === 't') { event.preventDefault(); showTocDialog(); }
+    if (lower === 't') { event.preventDefault(); showTocDialog({ initialFocus: event.shiftKey ? 'natural' : 'top' }); }
   });
 
   document.addEventListener('wheel', () => { keyboardBookmarkTargetId = ''; }, { passive: true });
@@ -4778,5 +4959,7 @@
     updateTextHighlightButtonState();
   }).catch(() => {});
   setupExternalReferenceInteractions();
+  const viewerHeader = document.querySelector('.viewer-header');
+  if (viewerHeader) new ResizeObserver(syncLawHeadingStickyOffsets).observe(viewerHeader);
   loadLaw();
 })();

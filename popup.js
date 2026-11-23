@@ -1669,7 +1669,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function loadHistories() {
     try {
       const data = await chrome.storage.local.get([
-        'queryHistory', 'openedLawHistory', 'favorites', 'favFolders', 'liteModeDefault',
+        'queryHistory', 'openedLawHistory', 'favorites', 'favFolders', 'folderCollapsed', 'liteModeDefault',
       ]);
       if (Array.isArray(data.queryHistory))     queryHistory     = data.queryHistory;
       if (Array.isArray(data.openedLawHistory)) openedLawHistory = data.openedLawHistory;

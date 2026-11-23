@@ -19,8 +19,18 @@
   function read(request, build) {
     return new Promise(resolve => {
       const id = `${prefix}:${++sequence}`;
-      const done = value => { clearTimeout(timer); pending.delete(id); resolve(value); };
-      const timer = setTimeout(() => done(null), 1500);
+      const startedAt = performance.now();
+      const done = (value, outcome = value?.text ? 'hit' : value?.bypass ? 'bypass' : 'miss') => {
+        clearTimeout(timer);
+        pending.delete(id);
+        const label = 'e-Gov Enhancer: law cache lookup (' + outcome + ')';
+        resolve(value);
+        try {
+          performance.clearMeasures(label);
+          performance.measure(label, { start: startedAt, end: performance.now() });
+        } catch (_) {}
+      };
+      const timer = setTimeout(() => done(null, 'timeout'), 1500);
       pending.set(id, done);
       window.postMessage({ channel, direction: 'request', id, action: 'get', request, build }, location.origin);
     });

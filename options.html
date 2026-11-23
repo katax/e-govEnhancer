@@ -20,7 +20,7 @@
       <section class="card">
         <div class="card-header">
           <span class="card-icon">⚙</span>
-          <h2>動作設定</h2>
+          <h2>法令画面の動作設定</h2>
         </div>
         <div class="card-body">
           <div class="setting-row">
@@ -52,6 +52,29 @@
             </label>
             <label class="toggle-switch">
               <input type="checkbox" id="hideLawSidebarDefaultToggle">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <label class="setting-label" for="sectionHeaderColorToggle">
+              <span class="setting-title">セクションヘッダの色を変える</span>
+              <span class="setting-desc">通常・Liteモードの編・章などの見出しを濃いグレー背景に白文字で表示します。</span>
+            </label>
+            <label class="toggle-switch">
+              <input type="checkbox" id="sectionHeaderColorToggle" checked>
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <label class="setting-label" for="sectionHeaderStickyToggle">
+              <span class="setting-title">セクションヘッダを画面上部で固定する</span>
+              <span class="setting-desc">通常・Liteモードで、スクロールしても現在の編・章などを画面上部に表示します。<br>
+                民法、会社法、金商法、地方自治法等の一部の法令では、固定できるのはLITEモード限定となります</span>
+            </label>
+            <label class="toggle-switch">
+              <input type="checkbox" id="sectionHeaderStickyToggle" checked>
               <span class="toggle-slider"></span>
             </label>
           </div>

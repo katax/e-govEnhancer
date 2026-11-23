@@ -278,7 +278,8 @@
 }
 
 .egov-ext-toc-mode .egov-ext-dialog {
-  width: 430px !important;
+  width: 645px !important;
+  max-width: calc(100vw - 32px) !important;
   max-height: calc(100vh - 32px) !important;
   display: flex !important;
   flex-direction: column !important;
@@ -371,10 +372,17 @@
   padding: 2px 6px !important;
   color: #1d5d88 !important;
   text-decoration: none !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 .egov-ext-toc-panel a:hover {
   text-decoration: underline !important;
+}
+
+.egov-ext-toc-panel a :is(span, p, div) {
+  display: inline !important;
 }
 
 .egov-ext-toc-link-focused {
@@ -630,24 +638,24 @@
 
 /* 履歴ドロップダウン */
 .egov-ext-history-dropdown {
-  position: absolute !important;
-  top: calc(100% + 2px) !important;
-  left: 0 !important;
-  right: 0 !important;
+  position: static !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  margin-top: 10px !important;
   background: #fff !important;
-  border: 1px solid #e0e0e0 !important;
-  border-radius: 8px !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15) !important;
-  z-index: 2147483647 !important;
+  border: 1px solid #d8e0e4 !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  z-index: auto !important;
   overflow: hidden !important;
-  max-height: 220px !important;
+  max-height: 180px !important;
   overflow-y: auto !important;
 }
 
 .egov-ext-history-item {
-  padding: 8px 12px !important;
-  font-size: 14px !important;
-  color: #333 !important;
+  padding: 7px 10px !important;
+  font-size: 13px !important;
+  color: #26343d !important;
   cursor: pointer !important;
   display: flex !important;
   align-items: center !important;
@@ -673,6 +681,10 @@
 
 .egov-ext-history-item-focused::before {
   opacity: 1 !important;
+}
+
+.egov-ext-history-item::before {
+  content: none !important;
 }
 
 /* テキストハイライト */
@@ -1332,6 +1344,55 @@ mark.egov-ext-mark-current {
 
 .egov-ext-law-name-muted {
   color: #8f8f8f !important;
+}
+
+:root:not([data-egov-section-header-sticky-off]) .egov-ext-section-heading,
+:root:not([data-egov-section-header-color-off]) .egov-ext-section-heading {
+  display: block !important;
+  box-sizing: border-box !important;
+  padding-block: 0 !important;
+  margin-block: 0 !important;
+  background: #fff !important;
+  isolation: isolate !important;
+}
+
+:root:not([data-egov-section-header-sticky-off]) .egov-ext-section-heading {
+  position: sticky !important;
+  top: var(--egov-ext-heading-top, 0px) !important;
+  z-index: var(--egov-ext-heading-layer) !important;
+}
+
+/* Keep the native provision preview above sticky section headings. */
+dialog#InyoLawTextdetail {
+  z-index: 2147483647 !important;
+}
+
+:root[data-egov-section-header-sticky-off]:not([data-egov-section-header-color-off]) .egov-ext-section-heading {
+  position: relative !important;
+}
+
+:root:not([data-egov-section-header-sticky-off]) .egov-ext-section-heading::before,
+:root:not([data-egov-section-header-color-off]) .egov-ext-section-heading::before {
+  content: "" !important;
+  position: absolute !important;
+  z-index: -1 !important;
+  inset-block: 0 !important;
+  right: 100% !important;
+  width: 100vw !important;
+  background: #fff !important;
+  pointer-events: none !important;
+}
+
+:root:not([data-egov-section-header-color-off]) .egov-ext-section-heading {
+  padding-block: 7px !important;
+  background: #444 !important;
+  color: #fff !important;
+  box-shadow: inset 0 -1px #666 !important;
+}
+
+:root:not([data-egov-section-header-color-off]) .egov-ext-section-heading::before {
+  background: inherit !important;
+  box-shadow: inherit !important;
 }
 
 .egov-ext-muted-paren {

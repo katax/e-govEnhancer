@@ -26,7 +26,11 @@ async function open(t, mode = '', extra = {}, target = 'popup') {
     window.chrome = {
       storage: {
         local: {
-          get: async () => data,
+          get: async keys => {
+            if (keys == null) return data;
+            const requested = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(requested.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
+          },
           set: async items => {
             if (window.failWrites) throw new Error('保存に失敗');
             const changes = Object.fromEntries(Object.entries(items).map(([key, value]) => [key, { newValue: value }]));
@@ -81,6 +85,19 @@ for (const mode of ['', 'law', 'favorites']) {
     assert.equal(await page.evaluate(() => requests.length), 0);
   });
 }
+
+test('favorites opens with persisted folder collapse state', async t => {
+  const page = await open(t, 'favorites', {
+    favorites: [{ ...favorite, folderId: 'folder' }],
+    favFolders: [{ id: 'folder', name: '手続法' }],
+    folderCollapsed: { folder: true },
+  });
+  const toggle = page.locator('[data-folder-id="folder"] .fav-folder-toggle');
+  assert.equal(await toggle.getAttribute('title'), '展開');
+  assert.equal(await page.locator('.fav-item').count(), 0);
+  await toggle.click();
+  assert.equal(await page.locator('.fav-item').count(), 1);
+});
 
 test('unregistered and long ASCII codes do not search or open the selected history item', async t => {
   const page = await open(t, 'law');

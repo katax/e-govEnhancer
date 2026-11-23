@@ -33,7 +33,7 @@ body {
 .viewer-header {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 100;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -414,11 +414,45 @@ body[data-reference-viewer-open="true"]:not([data-compare-mode="on"])[data-conte
 .law-suppl-provision,
 .law-appdx { margin-top: 28px; }
 
+.law-sticky-heading + :is(.law-part, .law-chapter, .law-section, .law-subsection, .law-division):has(> .law-sticky-heading:first-child) {
+  margin-top: 0;
+}
+
 .law-heading {
   margin: 18px 0 8px;
   color: #1f3238;
   font-weight: 700;
 }
+
+.law-sticky-heading {
+  padding-block: 0;
+  margin: 0;
+  background: var(--paper);
+}
+
+:root:not([data-egov-section-header-sticky-off]) .law-sticky-heading {
+  position: sticky;
+  top: var(--law-heading-sticky-top, 0px);
+  isolation: isolate;
+}
+
+:root:not([data-egov-section-header-color-off]) body:not([data-normal-offline="true"]) .law-sticky-heading {
+  padding: 7px 16px;
+  background: #444;
+  color: #fff;
+  box-shadow: inset 0 -1px #666;
+}
+
+:root:not([data-egov-section-header-color-off]) body:not([data-normal-offline="true"]) .law-part > .law-chapter > .law-chapter-heading {
+  padding-inline-start: 34px;
+}
+
+.law-part-heading { z-index: 50; }
+.law-chapter-heading { z-index: 40; }
+.law-section-heading { z-index: 30; }
+.law-subsection-heading { z-index: 20; }
+.law-division-heading { z-index: 10; }
+.law-supplement-heading { z-index: 50; }
 
 .law-part > .law-heading { font-size: calc(var(--reader-font-size) + 3px); }
 
@@ -1416,6 +1450,7 @@ body[data-paren-mode] .egov-lite-paren.is-hover {
 }
 
 .lite-toc-list a {
+  font-size: var(--reader-font-size);
   overflow: hidden;
   border-radius: 5px;
   padding: 6px 8px;
@@ -1425,8 +1460,7 @@ body[data-paren-mode] .egov-lite-paren.is-hover {
   white-space: nowrap;
 }
 
-.lite-toc-list a[data-level="1"] { padding-left: 22px; }
-.lite-toc-list a[data-level="2"] { padding-left: 38px; }
+.lite-toc-list a { padding-left: calc(8px + var(--toc-level, 0) * 1.25em); }
 
 .lite-toc-list a:hover,
 .lite-toc-list a.is-focused {

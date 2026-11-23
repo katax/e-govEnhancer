@@ -58,7 +58,8 @@
     if (!valid) return null;
     const settings = await chrome.storage.local.get(NORMAL_RESPONSE_CACHE_FREQUENCY_KEY);
     const frequency = normalizeNormalResponseCacheFrequency(settings[NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]);
-    if (message.action === 'get' && (message.force === true || frequency === 'always')) return { bypass: true };
+    if (frequency === 'always') return message.action === 'get' ? { bypass: true } : null;
+    if (message.action === 'get' && message.force === true) return { bypass: true };
     const identity = JSON.stringify(['scheduled-v2', chrome.runtime.getManifest().version, message.build,
       valid.lawId, valid.request.method, valid.request.url, valid.bodyKey, valid.request.headers]);
     // Cache Storage accepts HTTP(S) keys only; this synthetic URL is never fetched.
@@ -77,7 +78,7 @@
           await deleteLawCacheEntry(cache, CACHE, key);
           return null;
         }
-        await touchLawCacheEntry(cache, CACHE, key, response, text);
+        await touchLawCacheEntry(CACHE, key, response);
         const binding = globalThis.EgovNormalCacheFallback?.binding(sender.url, valid.request) || {};
         if (Object.entries(binding).some(([name,value])=>response.headers.get(name)!==value)) {
           const headers = new Headers(response.headers);
@@ -97,18 +98,18 @@
       if (!parsed?.result?.success) return null;
       // e-Gov also labels its already-decoded law HTML as application/gzip.
     } else if (!/^(?:text\/html|application\/gzip)(?:;|$)/i.test(value.contentType)) return null;
-    const bytes = new TextEncoder().encode(value.text).length;
+    const encoded = new TextEncoder().encode(value.text);
+    const bytes = encoded.byteLength;
     if (bytes > MAX_ITEM) return null;
-    if (frequency === 'always') return null;
     const downloadedAt = Number.isFinite(value.downloadedAt) && value.downloadedAt > 0
       && value.downloadedAt <= Date.now() && Date.now() - value.downloadedAt < 60000 ? value.downloadedAt : Date.now();
-    const hash = await digest(value.text);
+    const hash = await digest(encoded);
     const write = async () => {
       const limit = await capacityBytes();
       // Do not reserve space for an uncacheable response; still honor a reduced limit.
       if (bytes > limit) { await trim(cache, limit, 0, ''); return; }
       await trim(cache, limit, bytes, key);
-      await putLawCacheEntry(cache, CACHE, key, new Response(value.text, { headers: {
+      await putLawCacheEntry(cache, CACHE, key, new Response(encoded, { headers: {
         ...(globalThis.EgovNormalCacheFallback?.binding(sender.url, valid.request) || {}),
         'content-type': value.contentType, 'x-saved': String(downloadedAt),
         'x-accessed': String(Date.now()), 'x-bytes': String(bytes), 'x-sha256': hash,

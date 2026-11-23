@@ -11,19 +11,23 @@ const ORIGIN = 'https://laws.e-gov.go.jp';
 function setup() {
   let listener, time = Date.now(), checks = 0, broken = false, capacity, frequency;
   const entries = new Map();
+  const accessEntries = new Map();
   const keyOf = key => typeof key === 'string' ? key : key.url;
-  const cache = {
+  const cacheFor = entries => ({
     match: async key => entries.get(keyOf(key))?.clone(),
     put: async (key, response) => { if (broken) throw new Error('quota'); entries.set(keyOf(key), response.clone()); },
     keys: async () => [...entries.keys()].map(key => new Request(key)), delete: async key => entries.delete(keyOf(key)),
-  };
+  });
   class Clock extends Date { static now() { return time; } }
   const context = vm.createContext({
     URL, TextEncoder, Response, Headers, crypto: webcrypto, AbortController, setTimeout, clearTimeout, Date: Clock,
     chrome: { storage: { local: { get: async () => ({ normalResponseCacheCapacityMiB: capacity, normalResponseCacheFrequency: frequency }) } },
       runtime: { id: 'extension', getManifest: () => ({ version: '2.6.2' }),
       onMessage: { addListener: fn => { listener = fn; } } } },
-    caches: { open: async () => cache },
+    caches: {
+      keys: async () => ['egov-normal-responses-v1', 'egov-law-cache-access-v1'],
+      open: async name => cacheFor(name === 'egov-law-cache-access-v1' ? accessEntries : entries),
+    },
     fetch: async () => { checks++; throw new Error('Unexpected network access'); },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../shared/egov-shared.js'), 'utf8'), context);
@@ -34,7 +38,7 @@ function setup() {
       body: JSON.stringify({ law_id: LAW }), headers: [] } };
   const call = (changes = {}, from = sender) => new Promise(resolve => listener({ ...message, ...changes }, from, resolve));
   const value = { text: JSON.stringify({ result: { success: true, Amendment_History: [] } }), contentType: 'application/json' };
-  return { call, message, value, entries, sender, checks: () => checks,
+  return { call, message, value, entries, accessEntries, sender, checks: () => checks,
     capacity: value => { capacity = value; },
     frequency: value => { frequency = value; }, now: () => time,
     advance: ms => { time += ms; }, quota: () => { broken = true; } };
@@ -213,7 +217,7 @@ test('oversized downloads are not stored and still apply a reduced capacity', as
   assert.ok(await s.call({ build: 'B' }));
 });
 
-test('invalid settings use the default and legacy entries gain persistent access timestamps', async () => {
+test('invalid settings use the default and access timestamps are saved without rewriting responses', async () => {
   const s = setup();
   for (const capacity of [undefined, '1', 0, -1, 1.5, 4097]) {
     s.capacity(capacity);
@@ -224,7 +228,8 @@ test('invalid settings use the default and legacy entries gain persistent access
   const headers = new Headers(response.headers);
   headers.delete('x-accessed');
   s.entries.set(key, new Response(await response.text(), { headers }));
-  s.advance(100);
+  s.advance(60001);
   assert.ok(await s.call());
-  assert.ok(Number(s.entries.get(key).headers.get('x-accessed')) > Number(headers.get('x-saved')));
+  assert.equal(s.entries.get(key).headers.get('x-accessed'), null);
+  assert.equal(Number(s.accessEntries.get(key).headers.get('x-accessed')), s.now());
 });

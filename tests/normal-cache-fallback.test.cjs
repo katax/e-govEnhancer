@@ -4,23 +4,36 @@ const {webcrypto}=require('node:crypto');
 const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
 const ORIGIN='https://laws.e-gov.go.jp',LAW='129AC0000000089',URL_LAW=ORIGIN+'/law/'+LAW;
 function setup(){
- const stores=new Map(),session={},listeners=[],events={},updates=[],opened=[];let tabUrl=URL_LAW,textReads=0;
+ const stores=new Map(),session={},listeners=[],events={},filters={},updates=[],opened=[],removed=[];let tabUrl=URL_LAW,textReads=0;
  const caches={open:async name=>{opened.push(name);if(!stores.has(name))stores.set(name,new Map());const data=stores.get(name);
   const key=k=>typeof k==='string'?k:k.url;return {keys:async()=>[...data.keys()].map(url=>({url})),match:async k=>{
     const result=data.get(key(k))?.clone();if(result){const original=result.text.bind(result);result.text=()=>{textReads++;return original();};}return result;
   },put:async(k,v)=>data.set(key(k),v.clone()),delete:async k=>data.delete(key(k))};},keys:async()=>[...stores.keys()]};
  const chrome={runtime:{id:'test',getURL:f=>'chrome-extension://test/'+f,getManifest:()=>({version:'2.7.0'}),onMessage:{addListener:f=>listeners.push(f)}},
-  storage:{local:{get:async()=>({normalResponseCacheFrequency:'daily'}),set:async()=>{}},session:{set:async value=>Object.assign(session,value),get:async key=>({[key]:session[key]}),remove:async key=>delete session[key]}},
-  tabs:{get:async()=>({url:tabUrl}),update:async(id,update)=>updates.push({id,...update}),onRemoved:{addListener(){}}},
-  webNavigation:Object.fromEntries(['onBeforeNavigate','onCommitted','onErrorOccurred'].map(name=>[name,{addListener:f=>events[name]=f}]))};
+  storage:{local:{get:async()=>({normalResponseCacheFrequency:'daily'}),set:async()=>{}},session:{set:async value=>Object.assign(session,value),get:async key=>({[key]:session[key]}),remove:async key=>{removed.push(key);delete session[key];}}},
+  tabs:{get:async()=>({url:tabUrl}),update:async(id,update)=>updates.push({id,...update}),onRemoved:{addListener:f=>events.onRemoved=f}},
+  webNavigation:Object.fromEntries(['onBeforeNavigate','onCommitted','onErrorOccurred'].map(name=>[name,{addListener:(f,filter)=>{events[name]=f;filters[name]=filter;}}]))};
  const context=vm.createContext({URL,Headers,Response,TextEncoder,crypto:webcrypto,chrome,caches,setTimeout,clearTimeout,fetch:()=>{throw Error('Unexpected network');}});
  for(const f of ['shared/egov-shared.js','shared/normal-cache-fallback-background.js','shared/normal-response-cache-background.js'])vm.runInContext(read(f),context);
  const sender={id:'test',tab:{id:7},frameId:0,url:URL_LAW};
  const message={type:'egov-normal-response-cache',page:'p',build:'build',action:'put',request:{method:'GET',url:ORIGIN+'/data/Act/'+LAW+'/637374_1/'+LAW+'_20260624_508AC0000000045_law.html',body:'',headers:[]},
   value:{text:'<section class="Article" id="Mp-At_1">本文</section>',contentType:'text/html'}};
  const call=(message,from=sender)=>new Promise(resolve=>{for(const fn of listeners)if(fn(message,from,resolve)===true)return;resolve(null);});
- return {context,helper:context.EgovNormalCacheFallback,stores,opened,events,updates,message,call,session,textReads:()=>textReads,tab:value=>{tabUrl=value;},sender};
+ return {context,helper:context.EgovNormalCacheFallback,stores,opened,events,filters,updates,removed,message,call,session,textReads:()=>textReads,tab:value=>{tabUrl=value;},sender};
 }
+test('offline navigation only subscribes to e-Gov paths and removes tracked tabs',async()=>{
+ const s=setup();
+ for(const name of ['onBeforeNavigate','onErrorOccurred','onCommitted']){
+   const [filter]=s.filters[name].url;
+   assert.equal(filter.hostEquals,'laws.e-gov.go.jp');
+   assert.equal(filter.pathPrefix||filter.pathEquals,name==='onCommitted'?'/concentration':'/law/');
+ }
+ s.events.onBeforeNavigate({tabId:7,frameId:0,url:URL_LAW});
+ await s.events.onRemoved(8);
+ assert.deepEqual(s.removed,[]);
+ await s.events.onRemoved(7);
+ assert.deepEqual(s.removed,['normalOfflineTarget:7']);
+});
 test('normal HTML is found by law/view without Lite data or network, even when expired',async()=>{
  const s=setup();await s.call({...s.message,value:{...s.message.value,downloadedAt:Date.now()-1000}});
  const record=await s.helper.read(URL_LAW);assert.equal(record.kind,'html');assert.equal(record.lawId,LAW);

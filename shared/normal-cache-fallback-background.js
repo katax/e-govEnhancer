@@ -79,9 +79,14 @@
   });
 
   const key = tabId => `normalOfflineTarget:${tabId}`;
-  async function remember(details) {
-    if (details.frameId !== 0 || !view(details.url)) return;
-    await chrome.storage.session.set({[key(details.tabId)]:{url:details.url,at:Date.now()}});
+  function remember(details) {
+    const { tabId, url } = details;
+    const task = chrome.storage.session.set({ [key(tabId)]: { url, at: Date.now() } });
+    tracking.set(tabId, task);
+    task.finally(() => {
+      if (tracking.get(tabId) === task) tracking.delete(tabId);
+    }).catch(() => {});
+    return task;
   }
   async function fallback(details) {
     if(fallingBack.has(details.tabId))return;
@@ -106,14 +111,21 @@
     await chrome.tabs.update(details.tabId,{url:target.href});
     await chrome.storage.session.remove(key(details.tabId));
   }
+  const lawNavigation = { url: [{ schemes: ['https'], hostEquals: 'laws.e-gov.go.jp', pathPrefix: '/law/' }] };
   chrome.webNavigation?.onBeforeNavigate.addListener(details => {
-    if(details.frameId!==0 || !view(details.url))return;
-    const task=remember(details);tracking.set(details.tabId,task);
-    task.finally(()=>{if(tracking.get(details.tabId)===task)tracking.delete(details.tabId);}).catch(()=>{});
-  });
+    if (details.frameId === 0 && view(details.url)) remember(details).catch(() => {});
+  }, lawNavigation);
   chrome.webNavigation?.onCommitted.addListener(details => {
     try { if(new URL(details.url).origin===ORIGIN && new URL(details.url).pathname==='/concentration')fallback(details).catch(()=>{}); } catch (_) {}
+  }, { url: [{ schemes: ['https'], hostEquals: 'laws.e-gov.go.jp', pathEquals: '/concentration' }] });
+  chrome.webNavigation?.onErrorOccurred.addListener(details => {
+    if (view(details.url)) fallback(details).catch(() => {});
+  }, lawNavigation);
+  chrome.tabs.onRemoved?.addListener(async tabId => {
+    try {
+      await tracking.get(tabId);
+      const entry = key(tabId);
+      if ((await chrome.storage.session.get(entry))[entry]) await chrome.storage.session.remove(entry);
+    } catch (_) {}
   });
-  chrome.webNavigation?.onErrorOccurred.addListener(details => { if(view(details.url))fallback(details).catch(()=>{}); });
-  chrome.tabs.onRemoved?.addListener(tabId => { chrome.storage.session.remove(key(tabId)).catch(()=>{}); });
 })();

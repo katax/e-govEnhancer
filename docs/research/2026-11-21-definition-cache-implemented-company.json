@@ -1,0 +1,52 @@
+{
+  "date": "2026-11-21T11:55:33.668Z",
+  "browser": "158.0.8127.36",
+  "repetitions": 5,
+  "warmups": 1,
+  "notes": [
+    "No network; law rendering excluded; independent feature runs on clean DOM.",
+    "Definition timings are active synchronous processing, not idle scheduling or painting.",
+    "Lite full marking is entire-law scrolling work, not initial viewport latency; visible marking is also measured.",
+    "Reverse timings include current async scheduling. Internal-law scope only; API data already cached separately.",
+    "Local-rule internal reference rows are empty in the current shared collector; zero-mark rows are not evidence of reverse-link acceleration.",
+    "Native HTML is mounted with extension CSS, without the e-Gov application shell/site stylesheet. This is an isolated benchmark, not a live-site trace.",
+    "Browser idle scheduling varies substantially; retain all samples and interpret medians, not a single slow run.",
+    "Uses the actual definition apply/cache code and Cache Storage. Baseline bypasses the cache helper. Background storage executes in the same test page; extension message transport is excluded. Only definition timings apply to this result.",
+    "Cache hit prototypes include real Cache Storage read/JSON parse and definition element rebinding.",
+    "Position replay is an experimental prototype on identical DOM; output equality checked. No production changes.",
+    "Warm local Cache Storage, no extension messaging or production version validation. No whole-page-load speed claim."
+  ],
+  "results": [
+    {
+      "mode": "normal",
+      "title": "会社法",
+      "lawId": "417AC0000000086",
+      "samples": [
+        {
+          "beforeMs": 114.60000000149012,
+          "hitMs": 62.69999999925494
+        },
+        {
+          "beforeMs": 113.90000000223517,
+          "hitMs": 76.30000000074506
+        },
+        {
+          "beforeMs": 165.39999999850988,
+          "hitMs": 113.20000000298023
+        },
+        {
+          "beforeMs": 111.90000000223517,
+          "hitMs": 80.5
+        },
+        {
+          "beforeMs": 115.69999999925494,
+          "hitMs": 82.10000000149012
+        }
+      ],
+      "median": {
+        "beforeMs": 114.60000000149012,
+        "hitMs": 80.5
+      }
+    }
+  ]
+}

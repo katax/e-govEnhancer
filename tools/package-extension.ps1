@@ -59,48 +59,28 @@ $rootFiles = @(
   'README.md',
   'viewer.css',
   'viewer.html',
-  'viewer.js'
-)
-$assetDirectories = @('data', 'docs', 'icons', 'shared')
+  'viewer.js',
+  'docs/user-manual.html',
+  'docs/images/highlight-memo.png',
+  'docs/images/normal-header-controls.png',
+  'data/local-references/index.json',
+  'data/local-references/references.json'
+) + @($manifest.icons.PSObject.Properties.Value) + @($manifest.action.default_icon.PSObject.Properties.Value)
+$packageFiles = @($rootFiles + $requiredRuleFiles | Sort-Object -Unique)
 $stagingRoot = Join-Path $repoRoot "tmp\package-$([guid]::NewGuid().ToString('N'))"
 
 try {
   New-Item -ItemType Directory -Path $stagingRoot -Force -ErrorAction Stop | Out-Null
-  foreach ($file in $rootFiles) {
+  foreach ($file in $packageFiles) {
     $source = Join-Path $repoRoot $file
     if (-not (Test-Path -LiteralPath $source)) {
       throw "パッケージ必須ファイルがありません: $file"
     }
-    Copy-Item -LiteralPath $source -Destination (Join-Path $stagingRoot $file) -ErrorAction Stop
+    $destination = Join-Path $stagingRoot $file
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force -ErrorAction Stop | Out-Null
+    Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
   }
-  foreach ($directory in $assetDirectories) {
-    $source = Join-Path $repoRoot $directory
-    if (-not (Test-Path -LiteralPath $source)) {
-      throw "パッケージ必須ディレクトリがありません: $directory"
-    }
-    if ($directory -eq 'docs') {
-      $destination = Join-Path $stagingRoot $directory
-      New-Item -ItemType Directory -Path $destination -Force -ErrorAction Stop | Out-Null
-      Get-ChildItem -LiteralPath $source | Where-Object { $_.Name -ne 'research' } | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -ErrorAction Stop
-      }
-    } elseif ($directory -eq 'data') {
-      $destination = Join-Path $stagingRoot $directory
-      New-Item -ItemType Directory -Path $destination -Force -ErrorAction Stop | Out-Null
-      # Include only runtime reference data, not extraction reports or dictionaries.
-      Get-ChildItem -LiteralPath $source | Where-Object { $_.Name -ne 'references.json' } | ForEach-Object {
-        if ($_.Name -eq 'local-references') {
-          $localDestination = Join-Path $destination 'local-references'
-          New-Item -ItemType Directory -Path $localDestination -Force | Out-Null
-          foreach ($name in @('references.json', 'index.json')) {
-            Copy-Item -LiteralPath (Join-Path $_.FullName $name) -Destination $localDestination -ErrorAction Stop
-          }
-        } else { Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -ErrorAction Stop }
-      }
-    } else {
-      Copy-Item -LiteralPath $source -Destination (Join-Path $stagingRoot $directory) -Recurse -ErrorAction Stop
-    }
-  }
+  Copy-Item -LiteralPath (Join-Path $repoRoot 'shared') -Destination $stagingRoot -Recurse -ErrorAction Stop
 
   $outputDirectory = Split-Path -Parent $OutputPath
   New-Item -ItemType Directory -Path $outputDirectory -Force -ErrorAction Stop | Out-Null
@@ -120,10 +100,8 @@ try {
     if ($missingArchiveFiles.Count) {
       throw "ZIP内に不足ファイルがあります:`n$($missingArchiveFiles -join "`n")"
     }
-    foreach ($required in @('shared/court-rule-catalog.js', 'data/court-rules/catalog.json')) {
-      if (-not $archiveEntries.Contains($required)) {
-        throw "ZIP内に裁判所規則の必須ファイルがありません: $required"
-      }
+    if (-not $archiveEntries.Contains('shared/court-rule-catalog.js')) {
+      throw 'ZIP内に裁判所規則のカタログがありません。'
     }
     foreach ($ruleFile in $requiredRuleFiles) {
       $entryName = $ruleFile.Replace('\', '/')

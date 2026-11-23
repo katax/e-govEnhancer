@@ -48,7 +48,7 @@ test('repeated cache writes reuse metadata instead of reading every saved respon
   assert.equal(env.matches(), 100);
 });
 
-test('warm reads avoid body writes within a minute and retain the download date', async () => {
+test('warm reads retain the download date and persist only access metadata after a minute', async () => {
   const env = cacheEnvironment(), shared = env.context();
   await shared.cacheLiteLawXml('law', '<Law>test</Law>');
   const original = await shared.readCachedLiteLaw('law');
@@ -57,6 +57,57 @@ test('warm reads avoid body writes within a minute and retain the download date'
   env.advance(40000);
   assert.equal((await shared.readCachedLiteLaw('law')).downloadedAt, original.downloadedAt);
   assert.equal(env.writes(), 2);
+  const [body] = env.stores.get('egov-lite-law-xml-v4').values();
+  const [access] = env.stores.get('egov-law-cache-access-v1').values();
+  assert.equal(Number(body.headers.get('x-accessed')), original.downloadedAt);
+  assert.ok(Number(access.headers.get('x-accessed')) > original.downloadedAt);
+  assert.equal(await access.text(), '');
+});
+
+test('the internal reference pass returns changes only and merges shared targets', async () => {
+  const realm = vm.createContext({ setTimeout, performance });
+  vm.runInContext(read('shared/egov-shared.js'), realm);
+  const result = await realm.EgovShared.mergeChangedLawReferencesAsync({
+    '1': { externalLawSources: [{ sourceLawId: 'A', sourceUrl: '/one' }] },
+    '2': { externalLawSources: [{ sourceLawId: 'A', sourceUrl: '/two' }] },
+  }, {
+    '2': { externalLawSources: [{ sourceLawId: 'B', sourceUrl: '/internal' }] },
+    '3': { externalLawSources: [{ sourceLawId: 'B', sourceUrl: '/other' }] },
+  });
+  assert.deepEqual(Object.keys(result), ['2', '3']);
+  assert.equal(result['2'].externalLawSources.length, 2);
+  assert.equal(result['3'].externalLawSources.length, 1);
+});
+
+test('highlight hit detection measures matching ranges in the pointed article only', () => {
+  const article = {};
+  const other = {};
+  const node = { parentElement: { closest: () => article }, isConnected: true };
+  const otherNode = { parentElement: { closest: () => other }, isConnected: true };
+  const realm = vm.createContext({
+    Element: class {},
+    document: { caretPositionFromPoint: () => ({ offsetNode: node, offset: 1 }) },
+  });
+  vm.runInContext(read('shared/egov-shared.js'), realm);
+  let measurements = 0;
+  let left = 10;
+  const makeRange = (container, measure) => ({
+    startContainer: container, endContainer: container, comparePoint: () => 0,
+    getClientRects: measure,
+  });
+  const memo = makeRange(node, () => {
+    measurements++;
+    return [{ left, right: left + 10, top: 10, bottom: 20 }];
+  });
+  const withoutMemo = makeRange(node, () => assert.fail('Non-memo range measured'));
+  const unrelated = makeRange(otherNode, () => assert.fail('Unrelated article measured'));
+  const find = realm.EgovShared.createHighlightHitIndex({ yellow: [memo, withoutMemo, unrelated] }, () => 1);
+  assert.equal(measurements, 0);
+  assert.equal(find(15, 15, range => range === memo).range, memo);
+  left = 30;
+  assert.equal(find(15, 15, range => range === memo), null);
+  assert.equal(find(35, 15, range => range === memo).range, memo);
+  assert.equal(measurements, 3);
 });
 
 test('another context replacing an existing key invalidates sizes before eviction', async () => {

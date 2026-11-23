@@ -114,6 +114,11 @@
   let articleBookmarkRenderVersion = 0;
   let articleBookmarkGutterSignature = '';
   const articleBookmarkGutterButtons = new Map();
+  let articleBookmarkGutterItems = new Map();
+  let articleBookmarkGutterItemsByKey = new Map();
+  let articleBookmarkMarkedKeys = new Set();
+  const visibleBookmarkProvisions = new Set();
+  let articleBookmarkGutterObserver = null;
   let articleBookmarkProvisionItemsCache = null;
   const articleBookmarkToggleLocks = new Set();
   const articleBookmarkLastToggleAt = new Map();
@@ -147,7 +152,7 @@
   let postLoadEnrichmentReady = false;
   let definitionApplyScheduled = false;
   let definitionApplyNotify = false;
-  let definitionApplySignature = '';
+  let definitionAppliedArticles = [];
   let definitionMap = new Map();
   let activeDefinitionTooltip = null;
   let definitionTooltipPinned = false;
@@ -232,14 +237,27 @@
 
   // スクロール速度（'instant' | 'smooth'、デフォ: instant）
   let scrollBehavior = 'instant';
-  chrome.storage.local.get(['scrollBehavior', ARTICLE_BOOKMARKS_STORAGE_KEY], (data) => {
+  chrome.storage.local.get([
+    'scrollBehavior',
+    'sectionHeaderColorEnabled',
+    'sectionHeaderStickyEnabled',
+    ARTICLE_BOOKMARKS_STORAGE_KEY,
+  ], (data) => {
     if (data.scrollBehavior === 'smooth') scrollBehavior = 'smooth';
+    document.documentElement.toggleAttribute('data-egov-section-header-color-off', data.sectionHeaderColorEnabled === false);
+    document.documentElement.toggleAttribute('data-egov-section-header-sticky-off', data.sectionHeaderStickyEnabled === false);
     articleBookmarksCache = normalizeArticleBookmarks(data[ARTICLE_BOOKMARKS_STORAGE_KEY]);
     articleBookmarksLoaded = true;
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local') {
       if (changes.scrollBehavior) scrollBehavior = changes.scrollBehavior.newValue;
+      if (changes.sectionHeaderColorEnabled) {
+        document.documentElement.toggleAttribute('data-egov-section-header-color-off', changes.sectionHeaderColorEnabled.newValue === false);
+      }
+      if (changes.sectionHeaderStickyEnabled) {
+        document.documentElement.toggleAttribute('data-egov-section-header-sticky-off', changes.sectionHeaderStickyEnabled.newValue === false);
+      }
       if (changes.favorites) {
         favoritesStore.replace(changes.favorites.newValue);
         refreshFavoriteHeaderBadge();
@@ -1129,6 +1147,7 @@
     const root = document.querySelector('#provisionview') || document.documentElement;
     let validationTimer = 0;
     const observer = new MutationObserver(() => {
+      if (!textHighlightRecords.size && !textHighlightPopup) return;
       if (!canRestoreTextHighlights()) {
         clearTimeout(validationTimer);
         clearTimeout(textHighlightRestoreTimer);
@@ -1387,47 +1406,11 @@
     popup.classList.toggle('memo-align-right', left + 550 > window.innerWidth - viewportPadding);
   }
 
-  function getTextHighlightHitTestEntries() {
-    if (textHighlightHitTestCache) return textHighlightHitTestCache;
-    const entries = [];
-    Object.entries(textHighlightRanges).forEach(([colorKey, ranges]) => {
-      ranges.forEach((range) => {
-        if (!range.startContainer?.isConnected || !range.endContainer?.isConnected) return;
-        entries.push({
-          colorKey,
-          range,
-          rects: Array.from(range.getClientRects()),
-          sequence: textHighlightRangeSequence.get(range) || 0,
-        });
-      });
-    });
-    textHighlightHitTestCache = entries;
-    return entries;
-  }
-
-  function findTextHighlightAtPoint(clientX, clientY) {
-    const caret = document.caretPositionFromPoint?.(clientX, clientY);
-    const fallbackRange = !caret ? document.caretRangeFromPoint?.(clientX, clientY) : null;
-    const node = caret?.offsetNode || fallbackRange?.startContainer;
-    const offset = caret?.offset ?? fallbackRange?.startOffset;
-    if (!node || !Number.isInteger(offset)) return null;
-
-    const matches = [];
-    getTextHighlightHitTestEntries().forEach((entry) => {
-        const isVisuallyInside = entry.rects.some((rect) => (
-          clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
-        ));
-        if (!isVisuallyInside) return;
-        try {
-          if (entry.range.comparePoint(node, offset) === 0) {
-            matches.push(entry);
-          }
-        } catch (_) {
-          // The caret and range can briefly belong to different DOM trees during a page update.
-        }
-    });
-    matches.sort((first, second) => second.sequence - first.sequence);
-    return matches[0] || null;
+  function findTextHighlightAtPoint(clientX, clientY, memoOnly = false) {
+    textHighlightHitTestCache ||= globalThis.EgovShared.createHighlightHitIndex(textHighlightRanges,
+      range => textHighlightRangeSequence.get(range));
+    return textHighlightHitTestCache(clientX, clientY, memoOnly
+      ? range => !!textHighlightRecords.get(textHighlightRangeRecordId.get(range))?.m : null);
   }
 
   function positionTextHighlightMemoTooltip(tooltip, clientX, clientY) {
@@ -1653,7 +1636,7 @@
           clearTextHighlightMemoHover();
           return;
         }
-        const source = findTextHighlightAtPoint(point.clientX, point.clientY);
+        const source = findTextHighlightAtPoint(point.clientX, point.clientY, true);
         const record = source
           ? textHighlightRecords.get(textHighlightRangeRecordId.get(source.range))
           : null;
@@ -1672,7 +1655,7 @@
           memoHoverTimer = 0;
           pendingMemoRecordId = '';
           if (!textHighlightFeatureEnabled || !memoHoverPoint || textHighlightPopup) return;
-          const currentSource = findTextHighlightAtPoint(memoHoverPoint.clientX, memoHoverPoint.clientY);
+          const currentSource = findTextHighlightAtPoint(memoHoverPoint.clientX, memoHoverPoint.clientY, true);
           const currentRecord = currentSource
             ? textHighlightRecords.get(textHighlightRangeRecordId.get(currentSource.range))
             : null;
@@ -1847,7 +1830,6 @@
       else hideTextHighlightPopup();
     });
     document.addEventListener('scroll', () => {
-      textHighlightHitTestCache = null;
       // Edge-ended drag selections can emit a trailing browser auto-scroll event.
       if (textHighlightPopup &&
           performance.now() - textHighlightPopupOpenedAt < TEXT_HIGHLIGHT_POPUP_SCROLL_GRACE_MS) {
@@ -2004,7 +1986,7 @@
     clearTimeout(indicatorTimer);
     indicatorTimer = setTimeout(() => {
       ind.style.setProperty('opacity', '0', 'important');
-      setTimeout(() => { ind.style.setProperty('display', 'none', 'important'); }, 400);
+      indicatorTimer = setTimeout(() => { ind.style.setProperty('display', 'none', 'important'); }, 400);
     }, 2500);
   }
 
@@ -2142,6 +2124,7 @@
     if (!isWrappableBodyTextNode(node)) return { changed: false, state };
 
     const text = node.textContent || '';
+    if (!state.depth && !/[（）]/.test(text)) return { changed: false, state };
     let depth = Math.max(0, state.depth || 0);
     let activeGroupId = state.activeGroupId || '';
     let segmentDepth = depth > 0 ? 1 : 0;
@@ -2247,48 +2230,75 @@
     return el instanceof Element ? (el.closest('.egov-ext-muted-paren[data-group]')?.dataset.group || '') : '';
   }
 
-  function muteFullWidthParenthesesInBody(root = document.querySelector('#provisionview') || document.body) {
-    if (!root) return;
-    const container = root.nodeType === Node.ELEMENT_NODE ? getParenProcessingContainer(root) : null;
-    if (container) {
-      processSentenceElement(container);
-      return;
-    }
-    root.querySelectorAll?.('.sentence, [class*="Sentence"], ._div_ArticleTitle').forEach((sentence) => {
-      if (isParenProcessingContainer(sentence)) processSentenceElement(sentence);
-    });
-  }
-
   function setupBodyParenthesesMuting() {
     if (parenthesesMutingInitialized) return;
-    parenthesesMutingInitialized = true;
-    muteFullWidthParenthesesInBody();
-
     const root = document.querySelector('#provisionview') || document.body;
     if (!root) return;
+    parenthesesMutingInitialized = true;
 
-    const observer = new MutationObserver((mutations) => {
+    const pending = new Set();
+    const visible = new Set();
+    const viewport = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting && pending.has(entry.target)) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+    }, { root: getScrollContainer() }) : null;
+    let frame = 0;
+
+    function queueSentence(sentence) {
+      if (pending.has(sentence)) return;
+      pending.add(sentence);
+      viewport?.observe(sentence);
+    }
+
+    function queueSubtree(element) {
+      const sentence = getParenProcessingContainer(element);
+      if (sentence) queueSentence(sentence);
+      else element.querySelectorAll('.sentence, [class*="Sentence"], ._div_ArticleTitle').forEach((candidate) => {
+        if (isParenProcessingContainer(candidate)) queueSentence(candidate);
+      });
+    }
+
+    function queueMutations(mutations) {
       for (const mutation of mutations) {
         for (const node of mutation.addedNodes) {
-          if (node.nodeType === Node.TEXT_NODE) {
+          if (!root.contains(node)) continue;
+          if (node instanceof Element && !node.closest('.egov-ext-muted-paren')) queueSubtree(node);
+          if (node.nodeType === Node.TEXT_NODE && !isWithinMutedParen(node)) {
             const sentence = getParenProcessingContainer(node.parentElement);
-            if (sentence) {
-              processSentenceElement(sentence);
-            }
-            continue;
+            if (sentence) queueSentence(sentence);
           }
-          if (node.nodeType !== Node.ELEMENT_NODE) continue;
-          if (node.closest?.('.egov-ext-muted-paren')) continue;
-          const sentence = getParenProcessingContainer(node);
-          if (sentence) {
-            processSentenceElement(sentence);
-            continue;
-          }
-          muteFullWidthParenthesesInBody(node);
         }
       }
+    }
+
+    function scheduleWork() {
+      if (frame || !pending.size) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        // Keep external changes already queued before discarding our own replacements.
+        queueMutations(observer.takeRecords());
+        const deadline = performance.now() + 6;
+        while (pending.size && performance.now() < deadline) {
+          const sentence = (visible.size ? visible : pending).values().next().value;
+          pending.delete(sentence);
+          visible.delete(sentence);
+          viewport?.unobserve(sentence);
+          if (root.contains(sentence)) processSentenceElement(sentence);
+        }
+        observer.takeRecords();
+        scheduleWork();
+      });
+    }
+
+    const observer = new MutationObserver((mutations) => {
+      queueMutations(mutations);
+      scheduleWork();
     });
     observer.observe(root, { childList: true, subtree: true });
+    queueSubtree(root);
+    if (pending.size) requestAnimationFrame(scheduleWork);
 
     root.addEventListener('mouseover', (event) => {
       const target = event.target instanceof Element ? event.target.closest('.egov-ext-muted-paren[data-group]') : null;
@@ -2926,11 +2936,6 @@
     button.className = 'egov-ext-bookmark-gutter';
     button.dataset.bookmarkTargetKey = item.targetKey;
     applyArticleBookmarkGutterState(button, item, marked);
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      toggleArticleBookmark(item);
-    });
     numberEl.classList.add('egov-ext-bookmark-number-host');
     numberEl.parentNode.insertBefore(button, numberEl);
     articleBookmarkGutterButtons.set(item.targetKey, button);
@@ -2938,41 +2943,79 @@
   }
 
   function updateArticleBookmarkGutter(item, marked) {
-    let button = articleBookmarkGutterButtons.get(item.targetKey);
-    if (!(button instanceof HTMLButtonElement) || !button.isConnected) {
-      button = [...document.querySelectorAll('.egov-ext-bookmark-gutter')]
-        .find((candidate) => candidate.dataset.bookmarkTargetKey === item.targetKey) || null;
+    if (marked) articleBookmarkMarkedKeys.add(item.targetKey);
+    else articleBookmarkMarkedKeys.delete(item.targetKey);
+    syncArticleBookmarkGutter(item);
+  }
+
+  function removeArticleBookmarkGutter(key) {
+    const button = articleBookmarkGutterButtons.get(key);
+    const host = button?.parentElement;
+    button?.remove();
+    if (host && !host.querySelector(':scope > .egov-ext-bookmark-gutter')) {
+      host.classList.remove('egov-ext-bookmark-number-host');
     }
-    if (!(button instanceof HTMLButtonElement)) {
-      button = createArticleBookmarkGutter(item, marked);
-    } else {
-      articleBookmarkGutterButtons.set(item.targetKey, button);
-      applyArticleBookmarkGutterState(button, item, marked);
+    articleBookmarkGutterButtons.delete(key);
+  }
+
+  function syncArticleBookmarkGutter(item) {
+    const { targetKey, articleEl } = item;
+    const button = articleBookmarkGutterButtons.get(targetKey);
+    const marked = articleBookmarkMarkedKeys.has(targetKey);
+    if (articleBookmarkGutterObserver && !marked && !visibleBookmarkProvisions.has(articleEl)) {
+      if (button !== document.activeElement) removeArticleBookmarkGutter(targetKey);
+      else applyArticleBookmarkGutterState(button, item, false);
+      return;
     }
-    return button;
+    if (button?.isConnected) applyArticleBookmarkGutterState(button, item, marked);
+    else createArticleBookmarkGutter(item, marked);
   }
 
   async function renderArticleBookmarkGutters() {
     const renderVersion = ++articleBookmarkRenderVersion;
-    articleBookmarkGutterButtons.clear();
-    document.querySelectorAll('.egov-ext-bookmark-gutter').forEach((button) => button.remove());
-    document.querySelectorAll('.egov-ext-bookmark-number-host').forEach((host) => {
-      host.classList.remove('egov-ext-bookmark-number-host');
-    });
-
     const lawId = getCurrentLawIdFromUrl();
     if (!lawId) return;
     const bookmarks = await getArticleBookmarks();
     if (renderVersion !== articleBookmarkRenderVersion) return;
     articleBookmarkGutterSignature = getArticleBookmarkGutterSignature(bookmarks);
-    const bookmarkedKeys = new Set(
+    articleBookmarkMarkedKeys = new Set(
       bookmarks.filter((bookmark) => bookmark.lawId === lawId).map((bookmark) => bookmark.targetKey)
     );
 
-    for (const item of getBookmarkableProvisionItems()) {
-      if (renderVersion !== articleBookmarkRenderVersion) return;
-      const marked = bookmarkedKeys.has(item.targetKey);
-      createArticleBookmarkGutter(item, marked);
+    const previousItems = articleBookmarkGutterItems;
+    const items = getBookmarkableProvisionItems();
+    articleBookmarkGutterItems = new Map(items.map(item => [item.articleEl, item]));
+    articleBookmarkGutterItemsByKey = new Map(items.map(item => [item.targetKey, item]));
+    const scroller = getScrollContainer();
+    const observerChanged = articleBookmarkGutterObserver?.root !== scroller;
+    if (typeof IntersectionObserver === 'function') {
+      if (observerChanged) {
+        articleBookmarkGutterObserver?.disconnect();
+        articleBookmarkGutterObserver = null;
+        visibleBookmarkProvisions.clear();
+      }
+      articleBookmarkGutterObserver ||= new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const item = articleBookmarkGutterItems.get(entry.target);
+          if (!item) continue;
+          if (entry.isIntersecting) visibleBookmarkProvisions.add(entry.target);
+          else visibleBookmarkProvisions.delete(entry.target);
+          syncArticleBookmarkGutter(item);
+        }
+      }, { root: scroller, rootMargin: '400px 0px' });
+    }
+    for (const [element, item] of previousItems) {
+      if (articleBookmarkGutterItems.get(element)?.targetKey === item.targetKey) continue;
+      articleBookmarkGutterObserver?.unobserve(element);
+      visibleBookmarkProvisions.delete(element);
+      removeArticleBookmarkGutter(item.targetKey);
+    }
+    for (const item of items) {
+      if (observerChanged || previousItems.get(item.articleEl)?.targetKey !== item.targetKey) {
+        articleBookmarkGutterObserver?.observe(item.articleEl);
+      }
+      if (!articleBookmarkGutterObserver || articleBookmarkMarkedKeys.has(item.targetKey)
+          || articleBookmarkGutterButtons.has(item.targetKey)) syncArticleBookmarkGutter(item);
     }
   }
 
@@ -4290,9 +4333,10 @@
     return getProvisionBodyText({ articleEl: el, parts: parseProvisionPath(el.id || '') });
   }
 
-  function buildDefinitionCandidateCache() {
+  function* buildDefinitionCandidateCache() {
     const groups = new Map();
     for (const el of collectProvisionLinkTargets()) {
+      yield;
       if (!(el instanceof Element)) continue;
       const article = parseProvisionPath(el.id || '')?.article || '';
       if (!article) continue;
@@ -4368,12 +4412,13 @@
     return { term, definition };
   }
 
-  function extractDefinitions() {
+  function* extractDefinitions() {
     const definitions = new Map();
     const { patternA, patternC, patternD } = cloneDefinitionPatterns();
-    const candidateCache = buildDefinitionCandidateCache();
+    const candidateCache = yield* buildDefinitionCandidateCache();
 
     for (const article of getAllArticles()) {
+      yield;
       const text = normalizeDefinitionText(getTextWithoutRubyAnnotations(article));
       const articleCandidates = getDefinitionCandidateGroup(candidateCache, article);
       let match;
@@ -4531,13 +4576,9 @@
     definitionTooltipShowTimer = setTimeout(() => showDefinitionTooltip(trigger, 'hover'), 300);
   }
 
-  function markDefinedTerms(definitions) {
-    const defs = Array.from(definitions.values()).sort((a, b) => b.term.length - a.term.length);
-    if (!defs.length) return 0;
-    const byTerm = new Map(defs.map((def) => [def.term, def]));
-    const pattern = new RegExp(defs.map((def) => escapeRegex(def.term)).join('|'), 'g');
+  function markDefinedTerms(root, definitions, pattern, cachePlan = null) {
     let markedCount = 0;
-    const walker = document.createTreeWalker(getDefinitionRoot(), NodeFilter.SHOW_TEXT, {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue || !pattern.test(node.nodeValue)) {
           pattern.lastIndex = 0;
@@ -4550,16 +4591,18 @@
     const nodes = [];
     let node;
     while ((node = walker.nextNode())) nodes.push(node);
+    const cachePositions = cachePlan ? globalThis.EgovDefinitionCache.positions(root, nodes) : null;
     for (const textNode of nodes) {
       const text = textNode.nodeValue || '';
       const fragment = document.createDocumentFragment();
       let lastIndex = 0;
       let changed = false;
+      const matches = [];
       pattern.lastIndex = 0;
       let match;
       while ((match = pattern.exec(text))) {
         const term = match[0];
-        const definition = byTerm.get(term);
+        const definition = definitions.get(term);
         const start = match.index;
         const end = start + term.length;
         if (!definition || shouldSkipDefinitionTextNode(textNode, definition) || !isTermBoundarySafe(text, start, end)) continue;
@@ -4573,26 +4616,80 @@
         lastIndex = end;
         changed = true;
         markedCount += 1;
+        if (cachePlan) matches.push({start, end, term});
       }
       if (!changed) continue;
+      if (cachePlan) cachePlan.push({path:cachePositions.get(textNode), text, matches});
       if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
       textNode.parentNode.replaceChild(fragment, textNode);
     }
     return markedCount;
   }
 
+  let definitionApplyGeneration = 0;
+  let definitionArticleObserver = null;
   function clearDefinitionTooltips() {
+    definitionApplyGeneration++;
+    definitionArticleObserver?.disconnect();
+    definitionArticleObserver = null;
     hideDefinitionTooltip(true);
     definitionMap = new Map();
-    definitionApplySignature = '';
+    definitionAppliedArticles = [];
     unwrapDefinitionTerms();
   }
 
-  function getDefinitionApplySignature() {
-    const articles = getAllArticles();
-    const firstId = articles[0]?.id || '';
-    const lastId = articles[articles.length - 1]?.id || '';
-    return `${articles.length}:${firstId}:${lastId}`;
+  function observeDefinitionArticles(session, isCurrent) {
+    const terms = [...definitionMap.keys()].sort((a, b) => b.length - a.length);
+    const pattern = new RegExp(terms.map(escapeRegex).join('|'), 'g');
+    const definitions = definitionMap;
+    const queue = new Set();
+    let scheduled = false;
+
+    function schedule() {
+      if (scheduled || !queue.size || !isCurrent()) return;
+      scheduled = true;
+      runWhenIdle(async () => {
+        try {
+          if (!isCurrent()) return;
+          const article = queue.values().next().value;
+          queue.delete(article);
+          if (!article?.isConnected) return;
+          const restored = session && article.id
+            ? await session.apply(article, article.id, definitions, 'egov-ext-defined-term', shouldSkipDefinitionTextNode).catch(() => null)
+            : null;
+          if (!isCurrent() || !article.isConnected || restored?.count != null) return;
+          const plan = restored ? [] : null;
+          markDefinedTerms(article, definitions, pattern, plan);
+          if (restored) session.setPart(article.id, restored.signature, plan);
+        } finally {
+          if (isCurrent()) {
+            scheduled = false;
+            schedule();
+          }
+        }
+      }, 180);
+    }
+
+    const articleSelector = 'article.article, section.Article';
+    const standaloneSelector = '.preamble, .Preamble, .paragraph, ._div_Paragraph, [class~="PartTitle" i], [class~="ChapterTitle" i], [class~="SectionTitle" i], [class~="SubsectionTitle" i], [class~="DivisionTitle" i]';
+    const standalone = [...getDefinitionRoot().querySelectorAll(standaloneSelector)].filter(element =>
+      !element.closest(articleSelector) && !element.parentElement.closest(standaloneSelector));
+    const articles = [...getAllArticles(), ...standalone];
+    if (typeof IntersectionObserver !== 'function') {
+      articles.forEach(article => queue.add(article));
+      schedule();
+      return;
+    }
+    definitionArticleObserver = new IntersectionObserver((entries, observer) => {
+      if (!isCurrent()) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        queue.add(entry.target);
+      }
+      schedule();
+    }, { root: getScrollContainer(), rootMargin: '1200px 0px' });
+    articles.forEach(article => definitionArticleObserver.observe(article));
   }
 
   async function applyDefinitionTooltips() {
@@ -4600,32 +4697,41 @@
     const notify = definitionApplyNotify;
     definitionApplyNotify = false;
     if (!defTooltipEnabled) return;
+    const requestGeneration = definitionApplyGeneration;
     try {
       const ready = await waitForArticles(10000);
+      if (!defTooltipEnabled || requestGeneration !== definitionApplyGeneration) return;
       if (!ready || getAllArticles().length === 0) {
         if (notify) showPageIndicator('定義用語ガイド: 条文の読み込み完了後にもう一度試してください');
         return;
       }
-      const signature = getDefinitionApplySignature();
-      if (!notify && signature && signature === definitionApplySignature && document.querySelector('.egov-ext-defined-term')) return;
+      const articles = getAllArticles();
+      if (!notify && articles.length === definitionAppliedArticles.length
+          && articles.every((article, i) => article === definitionAppliedArticles[i])) return;
       clearDefinitionTooltips();
+      const generation = definitionApplyGeneration;
+      const isCurrent = () => defTooltipEnabled && generation === definitionApplyGeneration && root.isConnected
+        && (!context || globalThis.EgovNormalLawContext?.get(getCurrentLawIdFromUrl())?.downloadedAt === context.downloadedAt);
       const startedAt = performance.now();
       if (notify) showPageIndicator('定義用語ガイドを解析しています');
-      definitionMap = extractDefinitions();
-      if (!definitionMap.size) {
-        if (notify) showPageIndicator('定義用語ガイド: 定義用語は見つかりませんでした');
-        return;
-      }
-      const markedCount = markDefinedTerms(definitionMap);
-      definitionApplySignature = signature;
-      console.debug(`[e-Gov Enhancer] 定義用語ガイド: extract+mark ${(performance.now() - startedAt).toFixed(1)}ms (${definitionMap.size} terms / ${markedCount} marks)`);
-      if (notify) {
-        showPageIndicator(
-          markedCount > 0
-            ? `定義用語ガイドを有効化しました（${definitionMap.size}語 / ${markedCount}箇所）`
-            : `定義用語は${definitionMap.size}語見つかりましたが、本文中の表示箇所はありませんでした`
-        );
-      }
+      const root = getDefinitionRoot();
+      const context = globalThis.EgovNormalLawContext?.get(getCurrentLawIdFromUrl());
+      const session = context
+        ? await globalThis.EgovDefinitionCache?.open(root, context, isCurrent).catch(() => null)
+        : null;
+      if (!isCurrent()) return;
+      const cached = session?.definitions();
+      const extracted = cached || await globalThis.EgovShared.runReferenceWork(extractDefinitions(),
+        () => defTooltipEnabled && generation === definitionApplyGeneration && root.isConnected);
+      if (!extracted || !isCurrent()) return;
+      definitionMap = extracted;
+      definitionAppliedArticles = articles;
+      if (!cached) session?.setDefinitions(definitionMap);
+      if (definitionMap.size) observeDefinitionArticles(session, isCurrent);
+      console.debug('[e-Gov Enhancer] Definition extraction:', (performance.now() - startedAt).toFixed(1), 'ms');
+      if (notify) showPageIndicator(definitionMap.size
+        ? '定義用語ガイドを有効にしました（' + definitionMap.size + '語）'
+        : '定義用語ガイド: 定義用語は見つかりませんでした');
     } catch (error) {
       console.warn('[e-Gov Enhancer] 定義用語ガイドの解析に失敗しました', error);
       showPageIndicator('定義用語ガイドの解析に失敗しました');
@@ -4942,11 +5048,13 @@
   // ==================
   function buildHistoryDropdown(input, history, onSelect) {
     const wrap = input.parentElement;
-    wrap.style.position = 'relative';
     const dropdown = document.createElement('div');
     dropdown.className = 'egov-ext-history-dropdown';
     dropdown.style.display = 'none';
-    wrap.appendChild(dropdown);
+    const dialogBody = input.closest('.egov-ext-dialog-body');
+    const hint = dialogBody?.querySelector('.egov-ext-hint');
+    if (hint) hint.insertAdjacentElement('afterend', dropdown);
+    else wrap.appendChild(dropdown);
 
     let highlightedIndex = -1;
     let hoverEnabled = false;
@@ -5055,6 +5163,7 @@
     });
 
     const hist = buildHistoryDropdown(input, articleHistory, (val) => { doJump(val); });
+    hist.show();
 
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -5770,7 +5879,7 @@
       baseUrl: location.href,
     }, isCurrent);
     if (!isCurrent()) return false;
-    const merged = await work.mergeLawReferencesAsync([externalReferences, internalReferences], isCurrent);
+    const merged = await work.mergeChangedLawReferencesAsync(externalReferences, internalReferences, isCurrent);
     if (!isCurrent()) return false;
     return applyReferenceLinksForLaw(merged, { isCurrent });
   }
@@ -5881,6 +5990,71 @@
     return null;
   }
 
+  function setupStickySectionHeadings() {
+    const sectionNames = ['Part', 'Chapter', 'Section', 'Subsection', 'Division'];
+    const titleSelectors = sectionNames.map((name) =>
+      '[class~="' + name + 'Title" i], [class~="_div_' + name + 'Title" i]');
+    const titleSelector = titleSelectors.join(', ');
+    const excludedSelector = '#TOC, .provisioncomparison, .provisioncited';
+    let headings = [];
+
+    function updateOffsets() {
+      const heights = new Map(headings.map(({ title }) => [title, title.getBoundingClientRect().height]));
+      for (const { title, ancestors } of headings) {
+        const top = ancestors.reduce((sum, ancestor) => sum + heights.get(ancestor), 0);
+        title.style.setProperty('--egov-ext-heading-top', top + 'px');
+      }
+    }
+
+    const resizeObserver = new ResizeObserver(updateOffsets);
+
+    function refresh() {
+      resizeObserver.disconnect();
+      const previousTitles = new Set(headings.map(({ title }) => title));
+      const root = document.querySelector('#provisionview');
+      const titleBySection = new Map();
+      headings = [];
+
+      for (const title of root?.querySelectorAll(titleSelector) ?? []) {
+        if (title.closest(excludedSelector) || title.parentElement.closest(titleSelector)) continue;
+        const level = titleSelectors.findIndex((selector) => title.matches(selector));
+        const section = title.parentElement;
+        const ancestors = [];
+        for (let parent = section.parentElement; parent && parent !== root; parent = parent.parentElement) {
+          const ancestorTitle = titleBySection.get(parent);
+          if (ancestorTitle) ancestors.push(ancestorTitle);
+        }
+        titleBySection.set(section, title);
+        title.classList.add('egov-ext-section-heading');
+        title.style.setProperty('--egov-ext-heading-layer', String(2147483646 - level));
+        resizeObserver.observe(title);
+        headings.push({ title, ancestors });
+        previousTitles.delete(title);
+      }
+
+      for (const title of previousTitles) {
+        title.classList.remove('egov-ext-section-heading');
+        title.style.removeProperty('--egov-ext-heading-top');
+        title.style.removeProperty('--egov-ext-heading-layer');
+      }
+      updateOffsets();
+    }
+
+    observeArticleChanges({
+      root: document.body,
+      shouldInvalidate(mutations) {
+        const root = document.querySelector('#provisionview');
+        return mutations.some(({ target, addedNodes, removedNodes }) => {
+          const selector = root?.contains(target) ? titleSelector : '#provisionview';
+          return [...addedNodes, ...removedNodes].some((node) =>
+            node instanceof Element && (node.matches(selector) || node.querySelector(selector)));
+        });
+      },
+      onInvalidate: refresh,
+    });
+    refresh();
+  }
+
   function invalidateArticleCache() {
     articleElementsCache = null;
     articleBookmarkProvisionItemsCache = null;
@@ -5911,9 +6085,10 @@
     // Use element-type-qualified selectors to avoid scanning all 4000+ [id*="-At_"] elements
     // (which includes _div_ArticleTitle etc.). section.Article = new rendering,
     // article.article = old rendering. offsetParent filters out display:none revision history.
-    articleElementsCache = [...document.querySelectorAll('section[id*="-At_"], article[id*="-At_"]')]
+    const articles = [...document.querySelectorAll('section[id*="-At_"], article[id*="-At_"]')]
       .filter(el => /\-At_[\d_]+$/.test(el.id) && el.offsetParent !== null);
-    return articleElementsCache;
+    if (articles.length) articleElementsCache = articles;
+    return articles;
   }
 
   function navigateArticle(direction) {
@@ -6008,11 +6183,19 @@
     const container = getScrollContainer();
     const containerRect = container?.getBoundingClientRect();
     const viewportTop = containerRect?.top || 0;
-    let current = articles[0];
-    for (const article of articles) {
-      if (article.getBoundingClientRect().top > viewportTop + 1) break;
-      current = article;
+    let low = 0;
+    let high = articles.length - 1;
+    let currentIndex = 0;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (articles[mid].getBoundingClientRect().top <= viewportTop + 1) {
+        currentIndex = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
     }
+    const current = articles[currentIndex];
     const parsed = parseProvisionHash(`#${current.id || ''}`);
     if (!parsed?.article) return null;
     const articleKey = canonicalizeReferenceTargetKey(
@@ -6181,6 +6364,21 @@
     clone.removeAttribute('aria-hidden');
     clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
     clone.querySelectorAll('[aria-hidden]').forEach((el) => el.removeAttribute('aria-hidden'));
+    clone.querySelectorAll('br').forEach((el) => el.replaceWith(document.createTextNode(' ')));
+    // e-Gov renders the heading and its article range as sibling links.
+    clone.querySelectorAll('a[href]').forEach((anchor) => {
+      let next = anchor.nextElementSibling;
+      while (next?.matches('a[href]') && next.getAttribute('href') === anchor.getAttribute('href')) {
+        anchor.appendChild(document.createTextNode(' '));
+        while (next.firstChild) anchor.appendChild(next.firstChild);
+        next.remove();
+        next = anchor.nextElementSibling;
+      }
+    });
+    const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      walker.currentNode.textContent = shared.formatTocArticleNumbers(walker.currentNode.textContent);
+    }
     return clone;
   }
 
@@ -6218,7 +6416,7 @@
 
     const currentArticle = getArticleAtViewport25pct();
     if (!(currentArticle instanceof Element)) return 0;
-    const currentTop = getArticleAbsoluteTop(currentArticle);
+    const currentTop = currentArticle.getBoundingClientRect().top;
 
     let bestIdx = -1;
     let bestTop = -Infinity;
@@ -6236,8 +6434,8 @@
       const target = getHashTargetElement(url.hash);
       if (!(target instanceof Element)) return;
 
-      const top = getArticleAbsoluteTop(target);
-      if (top <= currentTop + 1 && top > bestTop) {
+      const top = target.getBoundingClientRect().top;
+      if (top <= currentTop + 1 && top >= bestTop) {
         bestTop = top;
         bestIdx = idx;
       }
@@ -6278,6 +6476,12 @@
     panel.appendChild(tocClone);
 
     const tocAnchors = Array.from(panel.querySelectorAll('a[href]'));
+    tocAnchors.forEach((anchor) => {
+      anchor.addEventListener('mouseenter', () => {
+        if (anchor.scrollWidth > anchor.clientWidth) anchor.title = anchor.textContent.trim();
+        else anchor.removeAttribute('title');
+      });
+    });
     let focusedIdx = -1;
 
     function setFocusedTocItem(nextIdx, scrollBlock = 'nearest') {
@@ -6808,6 +7012,7 @@
       navigateFromViewportStart(resultEl);
       refocusSearchInput();
     });
+    hist.show();
 
     input.addEventListener('input', () => {
       if (hasExecutedSearch || lastExecutedQuery) {
@@ -7243,6 +7448,14 @@
     const DC = '[０-９0-9]+';                // 全角・半角数字クラス
     const KANJI_RE  = /^[一二三四五六七八九十百千]+$/;
     const CIRCLE_RE = /^[①-⑳]$/;
+    const kanjiArticle = new RegExp(`第(${KC})条((?:の${KC})*)`, 'g');
+    const kanjiBranch = new RegExp(`の(${KC})`, 'g');
+    const kanjiParagraph = new RegExp(`第(${KC})項`, 'g');
+    const kanjiItem = new RegExp(`第(${KC})号`, 'g');
+    const arabicArticle = new RegExp(`第(${DC})条((?:の${DC})*)`, 'g');
+    const arabicBranch = new RegExp(`の(${DC})`, 'g');
+    const arabicParagraph = new RegExp(`第(${DC})項`, 'g');
+    const arabicItem = new RegExp(`第(${DC})号`, 'g');
 
     // 全角数字 → 半角ASCII
     function fw2hw(s) {
@@ -7280,12 +7493,12 @@
           const orig = n.textContent;
           let conv = orig
             // 第N条（のN…） — のN チェーンも含む
-            .replace(new RegExp(`第(${KC})条((?:の${KC})*)`, 'g'), (m, art, chain) => {
+            .replace(kanjiArticle, (m, art, chain) => {
               const artN = parseKanjiNum(art);
               if (artN < 1) return m;
               let res = `第${toFullWidth(String(artN))}条`;
               if (chain) {
-                res += chain.replace(new RegExp(`の(${KC})`, 'g'), (cm, k) => {
+                res += chain.replace(kanjiBranch, (cm, k) => {
                   const sn = parseKanjiNum(k);
                   return sn > 0 ? `の${toFullWidth(String(sn))}` : cm;
                 });
@@ -7293,12 +7506,12 @@
               return res;
             })
             // 第N項
-            .replace(new RegExp(`第(${KC})項`, 'g'), (m, k) => {
+            .replace(kanjiParagraph, (m, k) => {
               const nn = parseKanjiNum(k);
               return nn > 0 ? `第${toFullWidth(String(nn))}項` : m;
             })
             // 第N号（テキスト中の参照）→ アラビア数字（丸数字にしない）
-            .replace(new RegExp(`第(${KC})号`, 'g'), (m, k) => {
+            .replace(kanjiItem, (m, k) => {
               const nn = parseKanjiNum(k);
               return nn > 0 ? `第${toFullWidth(String(nn))}号` : m;
             });
@@ -7325,12 +7538,12 @@
           const orig = n.textContent;
           let conv = orig
             // 第N条（のN…）
-            .replace(new RegExp(`第(${DC})条((?:の${DC})*)`, 'g'), (m, art, chain) => {
+            .replace(arabicArticle, (m, art, chain) => {
               const artN = parseInt(fw2hw(art), 10);
               if (!(artN >= 1)) return m;
               let res = `第${numToKanjiStr(artN) || art}条`;
               if (chain) {
-                res += chain.replace(new RegExp(`の(${DC})`, 'g'), (cm, d) => {
+                res += chain.replace(arabicBranch, (cm, d) => {
                   const sn = parseInt(fw2hw(d), 10);
                   return sn >= 1 ? `の${numToKanjiStr(sn) || d}` : cm;
                 });
@@ -7338,12 +7551,12 @@
               return res;
             })
             // 第N項
-            .replace(new RegExp(`第(${DC})項`, 'g'), (m, d) => {
+            .replace(arabicParagraph, (m, d) => {
               const nn = parseInt(fw2hw(d), 10);
               return nn >= 1 ? `第${numToKanjiStr(nn) || d}項` : m;
             })
             // 第N号（アラビア数字）→ 漢数字
-            .replace(new RegExp(`第(${DC})号`, 'g'), (m, d) => {
+            .replace(arabicItem, (m, d) => {
               const nn = parseInt(fw2hw(d), 10);
               return nn >= 1 ? `第${numToKanjiStr(nn) || d}号` : m;
             });
@@ -7575,6 +7788,21 @@
   }
 
   function setupArticleBookmarkFeatures() {
+    document.addEventListener('click', event => {
+      const button = event.target.closest?.('.egov-ext-bookmark-gutter');
+      const item = articleBookmarkGutterItemsByKey.get(button?.dataset.bookmarkTargetKey);
+      if (!item || articleBookmarkGutterButtons.get(item.targetKey) !== button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleArticleBookmark(item);
+    }, true);
+    document.addEventListener('focusout', event => {
+      const button = event.target.closest?.('.egov-ext-bookmark-gutter');
+      const item = articleBookmarkGutterItemsByKey.get(button?.dataset.bookmarkTargetKey);
+      if (item && articleBookmarkGutterButtons.get(item.targetKey) === button
+          && articleBookmarkGutterObserver && !articleBookmarkMarkedKeys.has(item.targetKey)
+          && !visibleBookmarkProvisions.has(item.articleEl)) removeArticleBookmarkGutter(item.targetKey);
+    });
     runWhenIdle(() => renderArticleBookmarkGutters(), 1200);
     if (getAllArticles().length > 0) return;
 
@@ -7591,6 +7819,7 @@
     const highlightSettings = await chrome.storage.local.get([TEXT_HIGHLIGHT_ENABLED_KEY]).catch(() => ({}));
     textHighlightFeatureEnabled = highlightSettings[TEXT_HIGHLIGHT_ENABLED_KEY] !== false;
     invalidateArticleCache();
+    setupStickySectionHeadings();
     const articleRoot = document.querySelector('#provisionview') || document.documentElement;
     observeArticleChanges({
       root: articleRoot,

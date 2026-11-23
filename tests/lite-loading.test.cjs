@@ -91,6 +91,7 @@ async function loadViewer(xmlText, force = false) {
     lawId: 'law', localRule: null, normalCacheUrl: '', articleElementsCache: [], contentEl: {}, revisionIdParam: '',
     revisions: [], currentRevisionId: '', forceLiteDownload: force,
     lawLoadGeneration: 0, referenceAnalysisGeneration: 0, referenceLawContext: null,
+    resetLiteArticleBookmarkGutters() {},
     EgovLawUpdates: { setButtonState() {} }, scheduleLiteLawUpdateCheck() {}, runWhenIdle() {},
     document: { getElementById: () => label },
     chrome: { runtime: { sendMessage: async value => {

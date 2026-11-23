@@ -12,13 +12,13 @@
   // Legacy reader toggle. Restoring the former full corpus requires the backup.
   const REVERSE_REFERENCE_SOURCE = 'api';
   const REVERSE_REFERENCE_SCOPES = new Set(['internal', 'external', 'both']);
-  const LITE_LAW_LEGACY_CACHE_NAMES = ['egov-lite-law-xml-v1', 'egov-lite-law-xml-v2', 'egov-lite-law-xml-v3'];
   // 旧キャッシュには法令IDの取得結果が現行改正IDとして保存されている可能性があるため、再利用しない。
   const LITE_LAW_CACHE_NAME = 'egov-lite-law-xml-v4';
   const NORMAL_LAW_CACHE_NAME = 'egov-normal-responses-v1';
   let lawCacheWrites = Promise.resolve();
   const LAW_CACHE_EPOCH_KEY = 'lawCacheMetadataEpoch';
   const LAW_CACHE_TOUCH_INTERVAL = 60000;
+  const LAW_CACHE_ACCESS_METADATA = 'egov-law-cache-access-v1';
   let lawCacheIndexes = new WeakMap();
   let lawCacheEpoch;
   let lawCacheMutationStarted = false;
@@ -69,30 +69,54 @@
     await beginLawCacheMutation();
     await cache.put(key, response);
     rememberLawCacheEntry(cacheName, key, response.headers, cachesApi);
+    const metadata = lawCacheIndex(cachesApi, cacheName).get(typeof key === 'string' ? key : key.url);
+    metadata.persistedAccess = metadata.accessed;
   }
   async function deleteLawCacheEntry(cache, cacheName, key, cachesApi = global.caches) {
     await beginLawCacheMutation();
     await cache.delete(key);
     lawCacheIndex(cachesApi, cacheName).delete(typeof key === 'string' ? key : key.url);
+    try { await (await cachesApi.open(LAW_CACHE_ACCESS_METADATA)).delete(key); } catch (_) {}
   }
-  async function touchLawCacheEntry(cache, cacheName, key, response, body, cachesApi = global.caches) {
-    const headers = new Headers(response.headers);
-    const now = Date.now();
-    const persisted = Number(headers.get('x-accessed'));
-    headers.set('x-accessed', String(now));
-    // Exact LRU within this context; persist at most once a minute per entry.
-    // After a restart or another context's write, order is approximate within that minute.
-    if (!persisted || now - persisted >= LAW_CACHE_TOUCH_INTERVAL) {
-      await putLawCacheEntry(cache, cacheName, key, new Response(body, { headers }), cachesApi).catch(() => {});
+  async function readLawCacheAccess(key, metadata, cache) {
+    try {
+      const response = await cache?.match(key);
+      if (response && Number(response.headers.get('x-saved')) === metadata.saved) {
+        metadata.accessed = Math.max(metadata.accessed, Number(response.headers.get('x-accessed')) || 0);
+      }
+    } catch (_) {}
+    metadata.persistedAccess = metadata.accessed;
+  }
+  async function touchLawCacheEntry(cacheName, key, response, cachesApi = global.caches) {
+    const index = lawCacheIndex(cachesApi, cacheName);
+    const url = typeof key === 'string' ? key : key.url;
+    if (!index.has(url)) rememberLawCacheEntry(cacheName, key, response.headers, cachesApi);
+    const metadata = index.get(url);
+    if (metadata.persistedAccess === undefined) {
+      const accessStore = await cachesApi.open(LAW_CACHE_ACCESS_METADATA).catch(() => null);
+      await readLawCacheAccess(key, metadata, accessStore);
     }
-    rememberLawCacheEntry(cacheName, key, headers, cachesApi);
+    const now = Date.now();
+    metadata.accessed = now;
+    if (now - metadata.persistedAccess < LAW_CACHE_TOUCH_INTERVAL) return;
+    try {
+      const cache = await cachesApi.open(LAW_CACHE_ACCESS_METADATA);
+      await cache.put(key, new Response(null, { headers: {
+        'x-saved': String(metadata.saved), 'x-accessed': String(now),
+      } }));
+      metadata.persistedAccess = now;
+    } catch (_) {}
   }
-  async function lawCacheDigest(text) {
+  async function lawCacheDigest(input) {
+    const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
     return Array.from(new Uint8Array(await global.crypto.subtle.digest('SHA-256',
-      new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, '0')).join('');
+      bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
   }
   async function trimLawCaches(cache, cacheName, limit, incomingBytes, replacementKey, cachesApi = global.caches) {
     const names = typeof cachesApi.keys === 'function' ? await cachesApi.keys() : [];
+    const accessStore = names.includes(LAW_CACHE_ACCESS_METADATA)
+      ? await cachesApi.open(LAW_CACHE_ACCESS_METADATA).catch(() => null)
+      : null;
     const stores = [{ cache, name: cacheName }];
     for (const name of [NORMAL_LAW_CACHE_NAME, LITE_LAW_CACHE_NAME]) {
       if (name !== cacheName && names.includes(name)) stores.push({ name, cache: await cachesApi.open(name) });
@@ -111,6 +135,7 @@
           rememberLawCacheEntry(store.name, key, response.headers, cachesApi);
         }
         const metadata = index.get(key.url);
+        if (metadata.persistedAccess === undefined) await readLawCacheAccess(key, metadata, accessStore);
         entries.push({ ...metadata, bytes: metadata.bytes || limit, cache: store.cache, name: store.name, key });
       }
     }
@@ -933,6 +958,19 @@
   }
   const mergeLawReferencesAsync = (sets, isCurrent) => runReferenceWork(iterateMergedLawReferences(...sets), isCurrent);
 
+  function mergeChangedLawReferencesAsync(existing, added, isCurrent) {
+    function* mergeChanged() {
+      const affected = {};
+      for (const rawKey of Object.keys(added || {})) {
+        yield;
+        const key = canonicalizeReferenceTargetKey(rawKey);
+        if (key && Object.hasOwn(existing, key)) affected[key] = existing[key];
+      }
+      return yield* iterateMergedLawReferences(affected, added);
+    }
+    return runReferenceWork(mergeChanged(), isCurrent);
+  }
+
   function configureReferenceClickable({
     clickable,
     className,
@@ -1477,7 +1515,7 @@
         }
         const record = JSON.parse(body);
         if (typeof record.xmlText !== 'string' || !record.xmlText.trim()) return null;
-        await touchLawCacheEntry(cache, LITE_LAW_CACHE_NAME, key, response, body, cachesApi);
+        await touchLawCacheEntry(LITE_LAW_CACHE_NAME, key, response, cachesApi);
         return { ...record, downloadedAt };
       });
     } catch (_) {
@@ -1495,8 +1533,8 @@
     if (settings.frequency === 'always') return;
     await withLawCache(async () => {
       const cache = await cachesApi.open(LITE_LAW_CACHE_NAME);
-      const body = JSON.stringify({ ...metadata, xmlText });
-      const bytes = new TextEncoder().encode(body).length;
+      const body = new TextEncoder().encode(JSON.stringify({ ...metadata, xmlText }));
+      const bytes = body.byteLength;
       const limit = settings.capacity;
       const key = getLiteLawDataUrl(target);
       if (bytes > Math.min(limit, 8 * 1024 * 1024)) {
@@ -1508,9 +1546,6 @@
         'content-type': 'application/json', 'x-saved': String(metadata.downloadedAt || Date.now()),
         'x-accessed': String(Date.now()), 'x-bytes': String(bytes), 'x-sha256': await lawCacheDigest(body),
       } }), cachesApi);
-      if (typeof cachesApi.delete === 'function') {
-        await Promise.all(LITE_LAW_LEGACY_CACHE_NAMES.map(name => cachesApi.delete(name).catch(() => false)));
-      }
     });
   }
 
@@ -1584,7 +1619,58 @@
     return {};
   }
 
+  function formatTocArticleNumbers(text) {
+    return String(text || '').replace(/[―—–−‐‑－〜~\-]/g, '～').replace(/第([0-9０-９〇零一二三四五六七八九十百千万]+)条((?:の[0-9０-９〇零一二三四五六七八九十百千万]+)*)/g,
+      (_, article, branches) => `第${parseJapaneseReferenceNumber(article)}条${branches.replace(/の([^の]+)/g,
+        (_, branch) => `の${parseJapaneseReferenceNumber(branch)}`)}`);
+  }
+
+  function createHighlightHitIndex(rangesByColor, sequenceForRange) {
+    const byArticle = new Map();
+    const shared = [];
+    const articleForNode = (node) => (node instanceof Element ? node : node?.parentElement)
+      ?.closest('article.article, section.Article, .law-article');
+    for (const [colorKey, ranges] of Object.entries(rangesByColor)) {
+      for (const range of ranges) {
+        if (!range.startContainer?.isConnected || !range.endContainer?.isConnected) continue;
+        const entry = { colorKey, range, sequence: sequenceForRange(range) || 0 };
+        const article = articleForNode(range.startContainer);
+        if (!article || article !== articleForNode(range.endContainer)) {
+          shared.push(entry);
+          continue;
+        }
+        if (!byArticle.has(article)) byArticle.set(article, []);
+        byArticle.get(article).push(entry);
+      }
+    }
+    return (clientX, clientY, accepts) => {
+      if (!byArticle.size && !shared.length) return null;
+      const caret = document.caretPositionFromPoint?.(clientX, clientY);
+      const fallback = !caret ? document.caretRangeFromPoint?.(clientX, clientY) : null;
+      const node = caret?.offsetNode || fallback?.startContainer;
+      const offset = caret?.offset ?? fallback?.startOffset;
+      if (!node || !Number.isInteger(offset)) return null;
+      let best = null;
+      for (const candidates of [byArticle.get(articleForNode(node)) || [], shared]) {
+        for (const entry of candidates) {
+          if ((best && entry.sequence <= best.sequence) || (accepts && !accepts(entry.range))) continue;
+          try {
+            if (entry.range.comparePoint(node, offset) !== 0) continue;
+            if (Array.from(entry.range.getClientRects()).some(rect =>
+              clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom)) {
+              best = entry;
+            }
+          } catch (_) {
+            // The caret and range can briefly belong to different DOM trees.
+          }
+        }
+      }
+      return best;
+    };
+  }
+
   global.EgovShared = Object.freeze({
+    formatTocArticleNumbers,
     REVERSE_REFERENCE_SOURCE,
     textHighlightQuoteMatches,
     recoverTextHighlightQuoteRange,
@@ -1619,9 +1705,11 @@
     collectInternalLawReferences,
     collectInternalLawReferencesAsync,
     mergeLawReferencesAsync,
+    mergeChangedLawReferencesAsync,
     runReferenceWork,
     collectSearchTextSegments,
     configureReferenceClickable,
+    createHighlightHitIndex,
     DEFINITION_PATTERNS,
     escapeHtml,
     extractInlineAliasDefinition,
