@@ -15,6 +15,9 @@ after(async () => { await browser?.close(); });
 const hooks = `
   globalThis.liteTest = {
     loadLaw, renderLawXml, clearLiteDefinitionTooltips, applyLiteDefinitionTooltips,
+    markDefinedTerms(article, term) {
+      return markDefinedTermsInArticle(article, createLiteDefinitionMatcher(new Map([[term, { term }]])));
+    },
     forceDownload: () => forceLiteDownload,
     renderLiteArticleBookmarkGutters, getLiteBookmarkProvisionItems, toggleLiteArticleBookmark,
     extract() {
@@ -108,6 +111,71 @@ function fixture(count = 60, term = '検査対象') {
   return `<Law><LawNum>試験規則</LawNum><LawBody><LawTitle>試験用法令</LawTitle><MainProvision>${Array.from({ length: count }, (_, n) => article(n + 1,
     n === 0 ? `この規則において「${term}」とは、検査を受ける物をいう。` : `${term}は前条及び前二条による。`)).join('')}</MainProvision><SupplProvision>${article(1, '附則本文')}${article(2, '前条による')}</SupplProvision><SupplProvision>${article(1, '別の附則')}${article(2, '前条による')}</SupplProvision></LawBody></Law>`;
 }
+
+test('Lite article jump accepts a full-width provision with one IME confirmation', async t => {
+  const page = await openViewer(t);
+  await page.evaluate(() => liteTest.renderLawXml(`<Law><LawBody><LawTitle>試験</LawTitle><MainProvision>
+    <Article Num="3_2"><ArticleTitle>第三条の二</ArticleTitle><Paragraph Num="1"><ParagraphSentence>
+    <Sentence>本文</Sentence></ParagraphSentence></Paragraph></Article>
+    </MainProvision></LawBody></Law>`));
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Process', code: 'Numpad3', bubbles: true, cancelable: true,
+  })));
+  const input = page.locator('#lite-article-input');
+  assert.equal(await input.inputValue(), '3');
+  assert.equal(await input.getAttribute('inputmode'), null);
+  await input.selectText();
+  const cdp = await page.context().newCDPSession(page);
+  const candidate = '３ー２。１';
+  await cdp.send('Input.imeSetComposition', {
+    text: candidate, selectionStart: candidate.length, selectionEnd: candidate.length,
+  });
+  assert.equal(await input.inputValue(), candidate);
+  assert.equal(await input.evaluate(input => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Process', code: 'NumpadEnter', isComposing: true, cancelable: true,
+  }))), true);
+  await cdp.send('Input.insertText', { text: '3－2．1' });
+  await input.waitFor({ state: 'detached' });
+  await page.keyboard.press('3');
+  assert.match(await page.locator('.lite-history').innerText(), /3-2\.1/);
+});
+
+test('Lite search keeps both hits when definition links are added after the first hit', async t => {
+  const page = await openViewer(t);
+  await page.evaluate(xml => liteTest.renderLawXml(xml), `<Law><LawBody><LawTitle>会社法</LawTitle><MainProvision>
+    <Article Num="374"><ArticleTitle>第三百七十四条</ArticleTitle><Paragraph Num="2"><ParagraphSentence/>
+      <Item Num="1"><ItemTitle>一</ItemTitle><ItemSentence><Sentence>会計帳簿又はこれに関する資料が書面をもって作成されているときは、当該書面</Sentence></ItemSentence></Item>
+      <Item Num="2"><ItemTitle>二</ItemTitle><ItemSentence><Sentence>会計帳簿又はこれに関する資料が電磁的記録をもって作成されているときは、当該電磁的記録</Sentence></ItemSentence></Item>
+    </Paragraph></Article></MainProvision></LawBody></Law>`);
+  await page.locator('.law-article').evaluate(article => { article.style.marginBlock = '1200px'; });
+
+  const currentHit = () => page.evaluate(() => {
+    const [range] = CSS.highlights.get('egov-lite-search-current');
+    const rect = range.getBoundingClientRect();
+    return {
+      text: range.toString(),
+      item: range.startContainer.parentElement.closest('.law-item')?.querySelector('.law-num')?.textContent,
+      visible: rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight,
+    };
+  });
+  await page.keyboard.press('s');
+  const input = page.locator('#lite-search-input');
+  await input.fill('会計帳簿');
+  await input.press('Enter');
+  assert.deepEqual(await currentHit(), { text: '会計帳簿', item: '一', visible: true });
+
+  const marked = await page.locator('.law-article').evaluate(article => liteTest.markDefinedTerms(article, '電磁的記録'));
+  assert.ok(marked > 0);
+  const hits = () => page.evaluate(() => Array.from(CSS.highlights.get('egov-lite-search'), range => range.toString()));
+  assert.deepEqual(await hits(), ['会計帳簿', '会計帳簿']);
+  await input.press('Enter');
+  assert.equal(await page.locator('#lite-search-status').textContent(), '2 / 2');
+  assert.deepEqual(await currentHit(), { text: '会計帳簿', item: '二', visible: true });
+  await page.evaluate(() => liteTest.clearLiteDefinitionTooltips());
+  assert.deepEqual(await currentHit(), { text: '会計帳簿', item: '二', visible: true });
+  await input.press('Shift+Enter');
+  assert.deepEqual(await currentHit(), { text: '会計帳簿', item: '一', visible: true });
+});
 
 test('Lite update warning compares displayed XML revision after rendering and clears on a new load', async t => {
   const law = '405AC0000000088';

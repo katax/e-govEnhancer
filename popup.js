@@ -24,6 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
     persistLocal,
     toggleFavoriteRecord,
     isShortcutQuery,
+    normalizeShortcutQuery,
     findShortcutFavorite,
     editLawShortcut,
   } = app;
@@ -442,7 +443,7 @@ document.addEventListener('DOMContentLoaded', () => {
       setTimeout(() => {
         if (compositionShortcut !== shortcut) return;
         compositionShortcut = null;
-        if (searchInput.value.toUpperCase() === shortcut.code) {
+        if (normalizeShortcutQuery(searchInput.value) === shortcut.code) {
           launchShortcut({ alternate: shortcut.alternate });
         }
       }, 0);
@@ -502,7 +503,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const value = searchInput.value;
       const confirms = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
       compositionShortcut = confirms && !e.shiftKey && !e.altKey && !e.metaKey && isShortcutQuery(value) && value.length <= 5
-        ? { code: value.toUpperCase(), alternate: e.ctrlKey }
+        ? { code: normalizeShortcutQuery(value), alternate: e.ctrlKey }
         : null;
       return;
     }
@@ -900,7 +901,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const isHoverReady = makeHoverGuard();
 
     const value = searchInput.value;
-    const code = isShortcutQuery(value) ? value.toUpperCase() : '';
+    const code = isShortcutQuery(value) ? normalizeShortcutQuery(value) : '';
     favFolderBtn.style.display = code ? 'none' : '';
     if (code) {
       shortcutResultQuery = value;
@@ -1682,7 +1683,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function updateShortcutStatus() {
-    const code = searchInput.value;
+    const code = normalizeShortcutQuery(searchInput.value);
     const isCode = isShortcutQuery(code);
     shortcutStatus.hidden = !isCode;
     if (!isCode) {

@@ -101,7 +101,7 @@ test('favorites opens with persisted folder collapse state', async t => {
 
 test('unregistered and long ASCII codes do not search or open the selected history item', async t => {
   const page = await open(t, 'law');
-  for (const value of ['z', '123', 'abcdef', '123456']) {
+  for (const value of ['z', '123', 'abcdef', '123456', 'Ｚ', '１２３４５６']) {
     await page.locator('#searchInput').fill(value);
     await page.locator('#searchInput').press('Enter');
     await page.locator('.search-btn').click();
@@ -333,6 +333,74 @@ test('uncommitted IME text filters ASCII codes while Japanese text waits for con
   assert.equal(await page.evaluate(() => requests.length + opened.length), 0);
   await input.press('Enter');
   await page.waitForFunction(() => opened.length === 1);
+});
+
+for (const [composing, committed, shortcut] of [
+  ['ｋｈ', 'kh', 'KH'],
+  ['ＫＨ', 'ＫＨ', 'KH'],
+  ['ｋH１２', 'kH12', 'KH12'],
+]) {
+  test(`IME Enter opens ${shortcut} from full-width candidate ${composing}`, async t => {
+    const other = { ...favorite, lawId: 'OTHER', lawName: '別の法令', shortcut: 'KX' };
+    const page = await open(t, 'law', { favorites: [{ ...favorite, shortcut }, other] });
+    const input = page.locator('#searchInput');
+    await input.focus();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: composing[0], selectionStart: 1, selectionEnd: 1 });
+    assert.equal(await page.locator('.fav-item').count(), 2);
+    await cdp.send('Input.imeSetComposition', { text: composing, selectionStart: composing.length, selectionEnd: composing.length });
+    assert.equal(await input.inputValue(), composing);
+    assert.equal(await page.locator('.fav-item').count(), 1);
+    assert.match(await page.locator('#shortcutStatus').innerText(), new RegExp(shortcut));
+    assert.equal(await page.evaluate(() => requests.length + opened.length), 0);
+    await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Process', code: 'Enter', isComposing: true, bubbles: true,
+    })));
+    await cdp.send('Input.insertText', { text: committed });
+    await page.waitForFunction(() => opened.length === 1);
+    assert.match(await page.evaluate(() => opened[0].url), new RegExp(lawId));
+    assert.equal(await page.evaluate(() => requests.length), 0);
+  });
+}
+
+test('committed full-width code opens the alternate mode with Ctrl+Enter', async t => {
+  const page = await open(t);
+  await page.locator('#searchInput').fill('ＭｉＮ１２');
+  assert.equal(await page.locator('.fav-item').count(), 1);
+  await page.locator('#searchInput').press('Control+Enter');
+  await page.waitForFunction(() => opened.length === 1);
+  assert.match(await page.evaluate(() => opened[0].url), /viewer.html/);
+  assert.equal(await page.evaluate(() => requests.length), 0);
+});
+
+test('normal article jump accepts a full-width provision with one IME confirmation', async t => {
+  const page = await open(t, '', {}, 'normal');
+  await page.evaluate(() => {
+    const paragraph = document.createElement('div');
+    paragraph.id = 'Mp-At_3_2-Pr_1';
+    paragraph.textContent = '本文';
+    document.body.append(paragraph);
+  });
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
+    key: '３', code: 'Digit3', bubbles: true, cancelable: true,
+  })));
+  const input = page.locator('#egov-article-num');
+  assert.equal(await input.inputValue(), '3');
+  assert.equal(await input.getAttribute('inputmode'), null);
+  await input.fill('３－２．１');
+  assert.equal(await input.inputValue(), '3-2.1');
+  await input.selectText();
+  const cdp = await page.context().newCDPSession(page);
+  const candidate = '３－２．１';
+  await cdp.send('Input.imeSetComposition', {
+    text: candidate, selectionStart: candidate.length, selectionEnd: candidate.length,
+  });
+  assert.equal(await input.inputValue(), candidate);
+  await input.evaluate(input => input.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Process', code: 'Enter', isComposing: true,
+  })));
+  await cdp.send('Input.insertText', { text: candidate });
+  await input.waitFor({ state: 'detached' });
 });
 
 for (const target of ['normal', 'lite']) {

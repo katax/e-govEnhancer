@@ -3882,7 +3882,8 @@
 
     const lowerKey = e.key.toLowerCase();
     if (e.ctrlKey || e.altKey || e.metaKey) return;
-    if (e.key.length > 1) return;
+    const jumpDigit = app.getArticleJumpShortcutDigit(e);
+    if (e.key.length > 1 && !jumpDigit) return;
     if (activeDialog && e.target instanceof Element && (
       (e.target.closest('#egov-article-link-panel') && (e.key === 'n' || e.key === 'p')) ||
       (e.target.closest('#egov-law-toc-panel') && ['n', 'p', 'd', 'u'].includes(e.key))
@@ -3923,8 +3924,8 @@
     e.preventDefault();
     closeDialog();
 
-    if (/^[0-9]$/.test(e.key)) {
-      showArticleDialog(e.key);
+    if (jumpDigit) {
+      showArticleDialog(jumpDigit);
     } else if (e.key === 's') {
       showSearchDialog();
     } else if (e.key === 'r') {
@@ -5135,7 +5136,7 @@
           <span class="egov-ext-article-label">第</span>
           <div class="egov-ext-input-wrap">
             <input type="text" class="egov-ext-input" id="egov-article-num"
-              placeholder="条番号を入力" value="${escapeHtml(initial)}" inputmode="numeric">
+              placeholder="条番号を入力" value="${escapeHtml(initial)}">
           </div>
           <span class="egov-ext-article-label">条</span>
         </div>
@@ -5149,21 +5150,14 @@
     `, 'egov-ext-article-mode');
 
     const input = dialog.querySelector('#egov-article-num');
-    input.setAttribute('inputmode', 'numeric');
-    try { input.style.imeMode = 'disabled'; } catch (_) {}
-    input.focus();
-    input.setSelectionRange(initial.length, initial.length);
-    input.addEventListener('input', () => {
-      const filtered = input.value.replace(/[^0-9.-]/g, '');
-      if (input.value !== filtered) {
-        const cursor = Math.min(input.selectionStart ?? filtered.length, filtered.length);
-        input.value = filtered;
-        try { input.setSelectionRange(cursor, cursor); } catch (_) {}
-      }
-    });
-
     const hist = buildHistoryDropdown(input, articleHistory, (val) => { doJump(val); });
     hist.show();
+    app.bindArticleJumpInput(input, {
+      invalidCharacters: /[^0-9.-]/g,
+      onConfirm(value) { hist.hide(); doJump(value); },
+    });
+    input.focus();
+    input.setSelectionRange(initial.length, initial.length);
 
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -5184,7 +5178,7 @@
     });
 
     function doJump(overrideNum) {
-      const raw = (overrideNum !== undefined ? overrideNum : input.value).trim();
+      const raw = app.normalizeArticleJumpInput(overrideNum ?? input.value).trim();
       if (!raw) return;
 
       const parts      = raw.split('.');

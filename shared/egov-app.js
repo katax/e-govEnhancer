@@ -12,13 +12,92 @@
   });
   const FAVORITES_MAX = 50;
 
+  function normalizeArticleJumpInput(value) {
+    return value.replace(/[Ａ-Ｚａ-ｚ０-９．－]/g, character =>
+      String.fromCharCode(character.charCodeAt(0) - 0xFEE0))
+      .replace(/。/g, '.')
+      .replace(/ー/g, '-');
+  }
+
+  function getArticleJumpShortcutDigit(event) {
+    const key = normalizeArticleJumpInput(event.key);
+    if (/^[0-9]$/.test(key)) return key;
+    // While the IME handles a key, Chrome may expose only its physical key code.
+    if (event.shiftKey || !(event.isComposing || event.key === 'Process' || event.keyCode === 229)) return '';
+    return /^(?:Digit|Numpad)([0-9])$/.exec(event.code)?.[1] ?? '';
+  }
+
+  function bindArticleJumpInput(input, { invalidCharacters, onInput = () => {}, onConfirm }) {
+    let composing = false;
+    let pendingConfirmation = null;
+
+    function cleanInput() {
+      const value = normalizeArticleJumpInput(input.value).replace(invalidCharacters, '');
+      if (input.value === value) return;
+      const cursor = normalizeArticleJumpInput(input.value.slice(0, input.selectionStart))
+        .replace(invalidCharacters, '').length;
+      input.value = value;
+      input.setSelectionRange(cursor, cursor);
+    }
+
+    input.addEventListener('compositionstart', () => {
+      composing = true;
+      pendingConfirmation = null;
+    });
+    input.addEventListener('compositionend', () => {
+      composing = false;
+      const confirmation = pendingConfirmation;
+      if (confirmation === null) {
+        cleanInput();
+        return;
+      }
+      // Let Chrome finish committing the IME text before moving away from the field.
+      setTimeout(() => {
+        if (pendingConfirmation !== confirmation) return;
+        pendingConfirmation = null;
+        const committed = normalizeArticleJumpInput(input.value);
+        cleanInput();
+        if (input.isConnected && committed === confirmation.value) onConfirm(committed);
+      }, 0);
+    });
+    input.addEventListener('input', (event) => {
+      if (!composing && !event.isComposing && pendingConfirmation === null) cleanInput();
+      onInput();
+    });
+    function isEnter(event) {
+      return event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter';
+    }
+    input.addEventListener('keydown', (event) => {
+      if (composing || event.isComposing || event.keyCode === 229) {
+        const value = normalizeArticleJumpInput(input.value);
+        pendingConfirmation = isEnter(event) && /[0-9]/.test(value) && value === value.replace(invalidCharacters, '')
+          ? { value } : null;
+        event.stopImmediatePropagation();
+      } else if (pendingConfirmation !== null && isEnter(event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    });
+    input.addEventListener('keyup', (event) => {
+      if (composing && isEnter(event)) pendingConfirmation = null;
+    });
+    input.addEventListener('blur', () => { pendingConfirmation = null; });
+  }
+
+  function normalizeShortcutQuery(value) {
+    if (typeof value !== 'string') return '';
+    return value.replace(/[Ａ-Ｚａ-ｚ０-９]/g, character =>
+      String.fromCharCode(character.charCodeAt(0) - 0xFEE0))
+      .replace(/[a-z]/g, character => character.toUpperCase());
+  }
+
   function isShortcutQuery(value) {
-    return typeof value === 'string' && /^[A-Za-z0-9]+$/.test(value);
+    return /^[A-Z0-9]+$/.test(normalizeShortcutQuery(value));
   }
 
   function normalizeLawShortcut(value) {
     if (value === '') return '';
-    if (!isShortcutQuery(value) || value.length > 5) {
+    if (typeof value !== 'string' || !/^[A-Za-z0-9]{1,5}$/.test(value)) {
       throw new Error('ショートカットは半角英数字1〜5文字で入力してください。');
     }
     return value.toUpperCase();
@@ -26,7 +105,7 @@
 
   function findShortcutFavorite(favorites, value) {
     if (!isShortcutQuery(value) || value.length > 5) return null;
-    const code = value.toUpperCase();
+    const code = normalizeShortcutQuery(value);
     const matches = favorites.filter(favorite => typeof favorite.shortcut === 'string' && favorite.shortcut.toUpperCase() === code);
     // Do not open an arbitrary law if corrupt or older imported data contains duplicates.
     return matches.length === 1 ? matches[0] : null;
@@ -452,6 +531,10 @@
   }
 
   global.EgovApp = Object.freeze({
+    bindArticleJumpInput,
+    getArticleJumpShortcutDigit,
+    normalizeArticleJumpInput,
+    normalizeShortcutQuery,
     isShortcutQuery,
     normalizeLawShortcut,
     findShortcutFavorite,

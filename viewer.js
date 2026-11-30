@@ -3469,7 +3469,7 @@
     const body = dialog.querySelector('.lite-dialog-body');
     body.innerHTML = `
       <div class="lite-input-row">
-        <input id="lite-article-input" type="text" inputmode="numeric" value="${escapeHtml(initial)}" autocomplete="off">
+        <input id="lite-article-input" type="text" value="${escapeHtml(initial)}" autocomplete="off">
         <span>条</span>
       </div>
       <p class="lite-hint">例: 3 / 3.2 / 3.2.1。Enterで移動、↑↓で履歴、Tabで検索へ。</p>
@@ -3479,9 +3479,10 @@
     const status = body.querySelector('#lite-article-status');
     const hist = buildHistoryDropdown(input, articleHistory, doJump);
     hist.show();
-    input.addEventListener('input', () => {
-      input.value = input.value.replace(/[^0-9.\-_\u306e\u30ce\u4e4b]/g, '');
-      hist.clearSelection();
+    app.bindArticleJumpInput(input, {
+      invalidCharacters: /[^0-9.\-_\u306e\u30ce\u4e4b]/g,
+      onInput() { hist.clearSelection(); },
+      onConfirm(value) { hist.hide(); doJump(value); },
     });
     input.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -3501,7 +3502,7 @@
       }
     });
     function doJump(value) {
-      const raw = String(value || '').trim();
+      const raw = app.normalizeArticleJumpInput(String(value || '')).trim();
       if (!raw) return;
       if (jumpToKey(raw)) {
         pushHistory(articleHistory, raw);
@@ -3518,6 +3519,7 @@
   }
 
   function clearSearchMarks() {
+    searchRangeObserver.disconnect();
     if (CSS.highlights) {
       CSS.highlights.delete('egov-lite-search');
       CSS.highlights.delete('egov-lite-search-current');
@@ -3553,7 +3555,7 @@
     });
   }
 
-  function markCurrentSearch() {
+  function markCurrentSearch(scroll = true) {
     const current = searchState.marks[searchState.current];
     if (!current) return;
     if (CSS.highlights) CSS.highlights.set('egov-lite-search-current', new Highlight(current));
@@ -3562,24 +3564,46 @@
       selection?.removeAllRanges();
       selection?.addRange(current.cloneRange());
     }
-    scrollRangeToView(current);
+    if (scroll) scrollRangeToView(current);
   }
+
+  function collectSearchMarks(query) {
+    const marks = [];
+    const pattern = new RegExp(escapeRegExp(query), 'gi');
+    const searchText = collectSearchTextSegments(contentEl);
+    let match;
+    while ((match = pattern.exec(searchText.text)) !== null) {
+      const range = rangeFromSearchOffsets(searchText.segments, match.index, match.index + match[0].length);
+      if (range) marks.push(range);
+    }
+    return marks;
+  }
+
+  function updateSearchMarks(query, current) {
+    const marks = collectSearchMarks(query);
+    searchState = { marks, current: Math.min(current, marks.length - 1), query };
+    if (CSS.highlights) {
+      CSS.highlights.set('egov-lite-search', new Highlight(...marks));
+      CSS.highlights.delete('egov-lite-search-current');
+    }
+  }
+
+  const searchRangeObserver = new MutationObserver(() => {
+    // Lazy definition links can replace a text node and move live range endpoints to its parent.
+    const invalidated = searchState.marks.some((range) => range.collapsed ||
+      range.startContainer.nodeType !== Node.TEXT_NODE || range.endContainer.nodeType !== Node.TEXT_NODE);
+    if (!invalidated) return;
+    updateSearchMarks(searchState.query, searchState.current);
+    markCurrentSearch(false);
+  });
 
   function findInPage(query) {
     clearSearchMarks();
     const q = normalizeText(query);
     if (!q) return 0;
     injectSearchHighlightStyles();
-    const pattern = new RegExp(escapeRegExp(q), 'gi');
-    const searchText = collectSearchTextSegments(contentEl);
-    let match;
-    while ((match = pattern.exec(searchText.text)) !== null) {
-      const range = rangeFromSearchOffsets(searchText.segments, match.index, match.index + match[0].length);
-      if (range) searchState.marks.push(range);
-    }
-    if (CSS.highlights) CSS.highlights.set('egov-lite-search', new Highlight(...searchState.marks));
-    searchState.query = q;
-    searchState.current = searchState.marks.length ? 0 : -1;
+    updateSearchMarks(q, 0);
+    if (searchState.marks.length) searchRangeObserver.observe(contentEl, { childList: true, subtree: true });
     markCurrentSearch();
     return searchState.marks.length;
   }
@@ -4911,7 +4935,8 @@
     if (isGuideShortcut) { event.preventDefault(); showShortcutDialog(); return; }
     if (event.ctrlKey || event.altKey || event.metaKey) return;
     if (event.key !== ' ' && lower !== 'n' && lower !== 'p') keyboardBookmarkTargetId = '';
-    if (/^[0-9]$/.test(event.key)) { event.preventDefault(); showArticleDialog(event.key); return; }
+    const jumpDigit = app.getArticleJumpShortcutDigit(event);
+    if (jumpDigit) { event.preventDefault(); showArticleDialog(jumpDigit); return; }
     if (lower === 's') { event.preventDefault(); showSearchDialog(); return; }
     if (lower === 'h') { event.preventDefault(); navigateJumpHistory(-1); return; }
     if (lower === 'l') { event.preventDefault(); navigateJumpHistory(1); return; }

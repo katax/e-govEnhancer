@@ -12,14 +12,16 @@ const { validateFavoritesImport, mergeFavoritesImport } = context.EgovTransferDa
 const record = (lawId, shortcut) => ({ lawId, lawName: lawId, lawNum: '', lawType: '', folderId: null, ...(shortcut ? { shortcut } : {}) });
 const pack = favorites => ({ type: 'egov-extension-favorites', version: 1, favorites, favFolders: [], folderCollapsed: {} });
 
-test('ASCII-only queries never need a search, even beyond the five-character setting limit', () => {
-  for (const value of ['a', 'Z9', '12345', 'abcdef']) assert.equal(isShortcutQuery(value), true);
-  for (const value of ['', '民法', 'ＡＢ', 'ab-c', 'ab c']) assert.equal(isShortcutQuery(value), false);
+test('half-width and full-width alphanumeric queries never need a search, even beyond the five-character setting limit', () => {
+  for (const value of ['a', 'Z9', '12345', 'abcdef', 'ｋｈ', 'ＫＨ', 'Ｋh１２', '１２３４５６']) assert.equal(isShortcutQuery(value), true);
+  for (const value of ['', '民法', 'ab-c', 'ab c', '①', 'K', 'ß', 'ſ', 'みＮ']) assert.equal(isShortcutQuery(value), false);
   assert.equal(normalizeLawShortcut('mIn12'), 'MIN12');
   assert.equal(normalizeLawShortcut(''), '');
   for (const value of ['abcdef', '民法', 'ab-c', ' x ', 'Ａ']) assert.throws(() => normalizeLawShortcut(value));
   const law = record('A', 'MIN');
   assert.equal(findShortcutFavorite([law], 'min'), law);
+  assert.equal(findShortcutFavorite([law], 'ｍｉｎ'), law);
+  assert.equal(findShortcutFavorite([law], 'ＭiＮ'), law);
   assert.equal(findShortcutFavorite([law], 'm'), null);
   assert.equal(findShortcutFavorite([law, record('B', 'min')], 'MIN'), null);
   assert.equal(findShortcutFavorite([record('A', 1)], '1'), null);
