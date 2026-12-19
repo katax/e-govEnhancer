@@ -147,9 +147,7 @@
     latest.set(slot, token);
     const task = (async () => {
       const settings = await chrome.storage.local.get(shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY);
-      const frequency = shared.normalizeNormalResponseCacheFrequency(settings[shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]);
-      const days = { daily: 1, weekly: 7, monthly: 30 }[frequency];
-      const persistent = frequency !== 'always' && (!days || Date.now() - context.downloadedAt < days * 86400000);
+      const persistent = shared.canCacheLawReferences(settings[shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY], context.downloadedAt);
       let cache;
       try { cache = await caches.open(CACHE); } catch (_) {}
       if (persistent && cache) {

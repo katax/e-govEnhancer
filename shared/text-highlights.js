@@ -57,6 +57,7 @@
     let unrestoredRecords = [];
     let unrestoredSignature = '';
     let unrestoredStablePasses = 0;
+    let unrestoredSince = 0;
     let restoreNoticeIgnored = false;
     let pendingStorageRecords = null;
     let enabled = initiallyEnabled !== false;
@@ -569,6 +570,7 @@
       unrestoredRecords = [];
       unrestoredSignature = '';
       unrestoredStablePasses = 0;
+      unrestoredSince = 0;
       document.querySelector('#egov-ext-text-highlight-restore-notice')?.remove();
     }
 
@@ -589,6 +591,7 @@
         restoreNoticeTimer = 0;
         unrestoredSignature = '';
         unrestoredStablePasses = 0;
+        unrestoredSince = 0;
         return;
       }
       if (signature === unrestoredSignature) {
@@ -596,8 +599,9 @@
       } else {
         unrestoredSignature = signature;
         unrestoredStablePasses = 1;
+        unrestoredSince = Date.now();
       }
-      if (unrestoredStablePasses < 3) {
+      if (unrestoredStablePasses < 3 || Date.now() - unrestoredSince < 5000) {
         restoreNoticeTimer = setTimeout(() => {
           restoreNoticeTimer = 0;
           restore().catch(() => {});

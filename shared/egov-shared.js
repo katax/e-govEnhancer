@@ -17,23 +17,54 @@
   const NORMAL_LAW_CACHE_NAME = 'egov-normal-responses-v1';
   let lawCacheWrites = Promise.resolve();
   const LAW_CACHE_EPOCH_KEY = 'lawCacheMetadataEpoch';
+  const LAW_CACHE_PENDING = 'lawCachePendingTrim';
+  const LAW_CACHE_EVICTIONS = 'lawCacheRecentEvictions';
+  // Keep eviction timestamps only as long as late viewer commits are accepted.
+  const LAW_CACHE_COMMIT_WINDOW = 5 * 60000;
+  const accessKey = url => 'lawCacheUse:' + url;
   const LAW_CACHE_TOUCH_INTERVAL = 60000;
+  const LAW_CACHE_READ_BATCH_SIZE = 8;
   const LAW_CACHE_ACCESS_METADATA = 'egov-law-cache-access-v1';
   let lawCacheIndexes = new WeakMap();
   let lawCacheEpoch;
   let lawCacheMutationStarted = false;
-  function withLawCache(task) {
+  let recentEvictions = {};
+  function withLawCache(task, { allowReadOnly = false } = {}) {
     const run = async () => {
       const storage = global.chrome?.storage?.local;
-      if (storage?.get && storage?.set) {
-        try {
-          const epoch = (await storage.get(LAW_CACHE_EPOCH_KEY))[LAW_CACHE_EPOCH_KEY];
-          if (epoch !== lawCacheEpoch) lawCacheIndexes = new WeakMap();
-          lawCacheEpoch = epoch;
-        } catch (_) { lawCacheIndexes = new WeakMap(); }
-      }
       lawCacheMutationStarted = false;
-      return task();
+      let state;
+      try {
+        state = await storage?.get?.([
+          LAW_CACHE_EPOCH_KEY, LAW_CACHE_PENDING, LAW_CACHE_EVICTIONS,
+          NORMAL_RESPONSE_CACHE_LIMITS.storageKey, NORMAL_RESPONSE_CACHE_FREQUENCY_KEY,
+        ]) || {};
+      } catch (error) {
+        lawCacheIndexes = new WeakMap();
+        throw error;
+      }
+      const epoch = state[LAW_CACHE_EPOCH_KEY];
+      if (epoch !== lawCacheEpoch) lawCacheIndexes = new WeakMap();
+      lawCacheEpoch = epoch;
+      recentEvictions = state[LAW_CACHE_EVICTIONS] || {};
+      const settings = {
+        frequency: normalizeNormalResponseCacheFrequency(state[NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]),
+        capacity: normalizeNormalResponseCacheCapacity(state[NORMAL_RESPONSE_CACHE_LIMITS.storageKey]) * 1024 * 1024,
+        canUpdate: true,
+      };
+      if (state[LAW_CACHE_PENDING]) {
+        try {
+          await resumeLawCacheTrim(state[LAW_CACHE_PENDING], storage, settings.capacity);
+        } catch (error) {
+          // A failed cleanup must not prevent an offline read. Leave the
+          // recovery marker intact and prohibit new mutations until it drains.
+          lawCacheIndexes = new WeakMap();
+          if (!allowReadOnly) throw error;
+          settings.canUpdate = false;
+        }
+        lawCacheMutationStarted = false;
+      }
+      return task(settings);
     };
     // The fallback viewer and service worker share storage, but not JS memory.
     const locked = () => global.navigator?.locks?.request
@@ -42,14 +73,14 @@
     lawCacheWrites = result.catch(() => {});
     return result;
   }
-  async function beginLawCacheMutation() {
-    if (lawCacheMutationStarted) return;
+  async function beginLawCacheMutation(extra) {
+    if (lawCacheMutationStarted && !extra) return;
     lawCacheMutationStarted = true;
     const storage = global.chrome?.storage?.local;
     if (!storage?.set) return;
     // Publish before writing: another context must rebuild even after a crash.
     lawCacheEpoch = global.crypto.randomUUID();
-    try { await storage.set({ [LAW_CACHE_EPOCH_KEY]: lawCacheEpoch }); }
+    try { await storage.set({ [LAW_CACHE_EPOCH_KEY]: lawCacheEpoch, ...extra }); }
     catch (error) { lawCacheIndexes = new WeakMap(); throw error; }
   }
   function lawCacheIndex(cachesApi, cacheName) {
@@ -77,6 +108,7 @@
     await cache.delete(key);
     lawCacheIndex(cachesApi, cacheName).delete(typeof key === 'string' ? key : key.url);
     try { await (await cachesApi.open(LAW_CACHE_ACCESS_METADATA)).delete(key); } catch (_) {}
+    try { await global.chrome?.storage?.session?.remove(accessKey(typeof key === 'string' ? key : key.url)); } catch (_) {}
   }
   async function readLawCacheAccess(key, metadata, cache) {
     try {
@@ -98,9 +130,17 @@
     }
     const now = Date.now();
     metadata.accessed = now;
-    if (now - metadata.persistedAccess < LAW_CACHE_TOUCH_INTERVAL) return;
+    // Keep sub-minute touches visible to other contexts without rewriting the body.
+    const session = global.chrome?.storage?.session;
+    if (now - metadata.persistedAccess < LAW_CACHE_TOUCH_INTERVAL) {
+      try {
+        await session?.set?.({ [accessKey(url)]: { saved: metadata.saved, accessed: now } });
+        return;
+      } catch (_) { /* Fall back to durable access metadata. */ }
+    }
     try {
       const cache = await cachesApi.open(LAW_CACHE_ACCESS_METADATA);
+      await beginLawCacheMutation();
       await cache.put(key, new Response(null, { headers: {
         'x-saved': String(metadata.saved), 'x-accessed': String(now),
       } }));
@@ -112,7 +152,20 @@
     return Array.from(new Uint8Array(await global.crypto.subtle.digest('SHA-256',
       bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
   }
-  async function trimLawCaches(cache, cacheName, limit, incomingBytes, replacementKey, cachesApi = global.caches) {
+  async function resumeLawCacheTrim(pending, storage, capacity) {
+    const { name, key, saved, digest } = pending;
+    if (name === NORMAL_LAW_CACHE_NAME || name === LITE_LAW_CACHE_NAME) {
+      const cache = await global.caches.open(name);
+      const response = await cache.match(key);
+      if (response && response.headers.get('x-saved') === saved && response.headers.get('x-sha256') === digest) {
+        const size = Number(response.headers.get('x-bytes'));
+        await trimLawCaches(cache, name, capacity, size <= capacity ? size : 0, size <= capacity ? key : '');
+      }
+    }
+    await storage.set({ [LAW_CACHE_PENDING]: null });
+  }
+
+  async function trimLawCaches(cache, cacheName, limit, incomingBytes, replacementKey, cachesApi = global.caches, incoming = null) {
     const names = typeof cachesApi.keys === 'function' ? await cachesApi.keys() : [];
     const accessStore = names.includes(LAW_CACHE_ACCESS_METADATA)
       ? await cachesApi.open(LAW_CACHE_ACCESS_METADATA).catch(() => null)
@@ -127,26 +180,74 @@
       const keys = await store.cache.keys();
       const present = new Set(keys.map(key => key.url));
       for (const key of index.keys()) if (!present.has(key)) index.delete(key);
+      const replacing = store.name === cacheName ? replacementKey : '';
+      const missing = keys.filter(key => key.url !== replacing && index.get(key.url)?.persistedAccess === undefined);
+      for (let i = 0; i < missing.length; i += LAW_CACHE_READ_BATCH_SIZE) {
+        // Drain all reads before releasing the cache lock, even if one fails.
+        const results = await Promise.allSettled(missing.slice(i, i + LAW_CACHE_READ_BATCH_SIZE).map(async key => {
+          if (!index.has(key.url)) {
+            const response = await store.cache.match(key);
+            if (!response) return;
+            rememberLawCacheEntry(store.name, key, response.headers, cachesApi);
+          }
+          await readLawCacheAccess(key, index.get(key.url), accessStore);
+        }));
+        const failed = results.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      }
+      // Preserve cache order for entries with identical timestamps.
       for (const key of keys) {
-        if (store.name === cacheName && key.url === replacementKey) continue;
-        if (!index.has(key.url)) {
-          const response = await store.cache.match(key);
-          if (!response) continue;
-          rememberLawCacheEntry(store.name, key, response.headers, cachesApi);
-        }
+        if (key.url === replacing) continue;
         const metadata = index.get(key.url);
-        if (metadata.persistedAccess === undefined) await readLawCacheAccess(key, metadata, accessStore);
+        if (!metadata) continue;
         entries.push({ ...metadata, bytes: metadata.bytes || limit, cache: store.cache, name: store.name, key });
       }
     }
     let bytes = incomingBytes + entries.reduce((sum, entry) => sum + entry.bytes, 0);
-    if (bytes <= limit) return;
+    if (bytes <= limit) {
+      if (incoming) await putLawCacheEntry(cache, cacheName, replacementKey, incoming, cachesApi);
+      return;
+    }
+    const session = global.chrome?.storage?.session;
+    if (session?.get) {
+      const touches = await session.get(entries.map(entry => accessKey(entry.key.url)));
+      for (const entry of entries) {
+        const touch = touches[accessKey(entry.key.url)];
+        if (touch?.saved === entry.saved) entry.accessed = Math.max(entry.accessed, touch.accessed);
+      }
+    }
     entries.sort((a, b) => a.accessed - b.accessed || a.saved - b.saved);
+    const victims = [];
     for (const entry of entries) {
       if (bytes <= limit) break;
-      await deleteLawCacheEntry(entry.cache, entry.name, entry.key, cachesApi);
+      victims.push(entry);
       bytes -= entry.bytes;
     }
+    // Never evict on a failed put. A durable marker lets the next lock holder
+    // finish the cleanup if the viewer or worker stops after the put.
+    const storage = global.chrome?.storage?.local;
+    if (incoming) {
+      await beginLawCacheMutation({ [LAW_CACHE_PENDING]: {
+        name: cacheName, key: replacementKey, saved: incoming.headers.get('x-saved'),
+        digest: incoming.headers.get('x-sha256'),
+      } });
+      await putLawCacheEntry(cache, cacheName, replacementKey, incoming, cachesApi);
+    }
+    const cutoff = Date.now() - LAW_CACHE_COMMIT_WINDOW;
+    const evicted = Object.fromEntries(Object.entries(recentEvictions).filter(([, time]) => time >= cutoff));
+    for (const entry of victims) {
+      if (entry.saved >= cutoff) evicted[entry.key.url] = Math.max(evicted[entry.key.url] || 0, entry.saved);
+    }
+    await beginLawCacheMutation({ [LAW_CACHE_EVICTIONS]: evicted });
+    recentEvictions = evicted;
+    for (const entry of victims) await deleteLawCacheEntry(entry.cache, entry.name, entry.key, cachesApi);
+    if (incoming) await storage?.set?.({ [LAW_CACHE_PENDING]: null });
+  }
+
+  function obsoleteLawCacheWrite(key, downloadedAt) {
+    const now = Date.now();
+    return !Number.isFinite(downloadedAt) || downloadedAt > now || downloadedAt < now - LAW_CACHE_COMMIT_WINDOW ||
+      (recentEvictions[key] <= now && recentEvictions[key] >= downloadedAt);
   }
   const NORMAL_RESPONSE_CACHE_LIMITS = Object.freeze({
     storageKey: 'normalResponseCacheCapacityMiB', defaultMiB: 256, minMiB: 1, maxMiB: 4096,
@@ -200,6 +301,22 @@
       includeInternal: scope !== 'external',
       includeExternal: scope !== 'internal',
     };
+  }
+
+  function canCacheLawReferences(frequency, downloadedAt) {
+    const days = { daily: 1, weekly: 7, monthly: 30 }[normalizeNormalResponseCacheFrequency(frequency)];
+    return frequency !== 'always' && (!days || Date.now() - downloadedAt < days * 86400000);
+  }
+
+  async function shouldPrefetchLawReferences(context) {
+    if (REVERSE_REFERENCE_SOURCE !== 'api') return false;
+    try {
+      const stored = await global.chrome.storage.local.get([REVERSE_REFERENCE_SCOPE_KEY, NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]);
+      return getReverseReferenceScopeFlags(stored[REVERSE_REFERENCE_SCOPE_KEY]).includeExternal
+        && canCacheLawReferences(stored[NORMAL_RESPONSE_CACHE_FREQUENCY_KEY], context.downloadedAt);
+    } catch (_) {
+      return false; // On-demand lookup remains available.
+    }
   }
 
   function formatLawNameHtml(name, mutedClassName = 'law-name-muted') {
@@ -1206,20 +1323,14 @@
   function collectSearchTextSegments(searchRoot, { excludeSelector = '' } = {}) {
     const segments = [];
     let text = '';
-    const walker = document.createTreeWalker(searchRoot, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const el = node.parentElement;
-        if (!el || !node.textContent) return NodeFilter.FILTER_SKIP;
-        if (excludeSelector && el.closest(excludeSelector)) return NodeFilter.FILTER_REJECT;
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'script' || tag === 'style' || tag === 'noscript') return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      },
-    });
+    const walker = document.createTreeWalker(searchRoot, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
-      const nodeText = node.textContent || '';
-      if (!nodeText) continue;
+      const el = node.parentElement;
+      const nodeText = node.data;
+      if (!el || !nodeText || (excludeSelector && el.closest(excludeSelector))) continue;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'script' || tag === 'style' || tag === 'noscript') continue;
       segments.push({ node, start: text.length, text: nodeText });
       text += nodeText;
     }
@@ -1484,22 +1595,27 @@
     return `${LAW_BASE_URL}/api/2/law_data/${encodeURIComponent(target)}?response_format=xml&law_full_text_format=xml${asOfParam}`;
   }
 
-  async function readLiteLawCacheSettings() {
-    const stored = await global.chrome.storage.local.get([
-      NORMAL_RESPONSE_CACHE_LIMITS.storageKey, NORMAL_RESPONSE_CACHE_FREQUENCY_KEY,
-    ]);
-    return {
-      frequency: normalizeNormalResponseCacheFrequency(stored[NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]),
-      capacity: normalizeNormalResponseCacheCapacity(stored[NORMAL_RESPONSE_CACHE_LIMITS.storageKey]) * 1024 * 1024,
-    };
+  // Service workers lack DOMParser. Require the same article container as the
+  // offline reader, even when the server returned HTTP 200 for a busy page.
+  function isNormalLawHtml(text) {
+    const markup = text.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    const section = /<section\s[^>]*>/gi;
+    let match;
+    while ((match = section.exec(markup))) {
+      if (!/\sid\s*=\s*["']?[^\s"'>]*-At_\d/i.test(match[0])) continue;
+      const classes = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(match[0]);
+      if (!classes || !(classes[1] || classes[2] || classes[3] || '').split(/\s+/).includes('Article')) continue;
+      const end = markup.indexOf('</section>', section.lastIndex);
+      if (end >= 0 && markup.slice(section.lastIndex, end).replace(/<[^>]*>/g, '').trim()) return true;
+    }
+    return false;
   }
 
-  async function readCachedLiteLaw(target, cachesApi = global.caches) {
+  async function readCachedLiteLaw(target, cachesApi = global.caches, { allowExpired = false, prefetched } = {}) {
     if (!target || !cachesApi) return null;
     try {
-      const { frequency } = await readLiteLawCacheSettings();
-      if (frequency === 'always') return null;
-      return await withLawCache(async () => {
+      return await withLawCache(async ({frequency, canUpdate}) => {
+        if (frequency === 'always') return null;
         const cache = await cachesApi.open(LITE_LAW_CACHE_NAME);
         const key = getLiteLawDataUrl(target);
         const response = await cache.match(key);
@@ -1507,17 +1623,23 @@
         const downloadedAt = Number(response.headers.get('x-saved'));
         const days = { daily: 1, weekly: 7, monthly: 30 }[frequency];
         if (!Number.isFinite(downloadedAt) || downloadedAt <= 0 || downloadedAt > Date.now()
-            || (days && Date.now() - downloadedAt >= days * 86400000)) return null;
+            || (!allowExpired && days && Date.now() - downloadedAt >= days * 86400000)) return null;
+        if (prefetched?.fromCache && prefetched.cacheTarget === target &&
+            prefetched.downloadedAt === downloadedAt && prefetched.cacheDigest &&
+            prefetched.cacheDigest === response.headers.get('x-sha256')) {
+          if (canUpdate) await touchLawCacheEntry(LITE_LAW_CACHE_NAME, key, response, cachesApi);
+          return prefetched;
+        }
         const body = await response.text();
         if (await lawCacheDigest(body) !== response.headers.get('x-sha256')) {
-          await deleteLawCacheEntry(cache, LITE_LAW_CACHE_NAME, key, cachesApi);
+          if (canUpdate) await deleteLawCacheEntry(cache, LITE_LAW_CACHE_NAME, key, cachesApi);
           return null;
         }
         const record = JSON.parse(body);
         if (typeof record.xmlText !== 'string' || !record.xmlText.trim()) return null;
-        await touchLawCacheEntry(LITE_LAW_CACHE_NAME, key, response, cachesApi);
-        return { ...record, downloadedAt };
-      });
+        if (canUpdate) await touchLawCacheEntry(LITE_LAW_CACHE_NAME, key, response, cachesApi);
+        return { ...record, downloadedAt, cacheDigest: response.headers.get('x-sha256') };
+      }, {allowReadOnly: true});
     } catch (_) {
       return null;
     }
@@ -1527,25 +1649,43 @@
     return (await readCachedLiteLaw(target, cachesApi))?.xmlText || '';
   }
 
+  async function discardInvalidLiteLaw(target, record, cachesApi = global.caches) {
+    if (!record.cacheDigest) return;
+    await withLawCache(async () => {
+      const cache = await cachesApi.open(LITE_LAW_CACHE_NAME);
+      const key = getLiteLawDataUrl(target);
+      const response = await cache.match(key);
+      if (response?.headers.get('x-sha256') === record.cacheDigest &&
+          Number(response.headers.get('x-saved')) === record.downloadedAt) {
+        await deleteLawCacheEntry(cache, LITE_LAW_CACHE_NAME, key, cachesApi);
+      }
+    });
+  }
+
   async function cacheLiteLawXml(target, xmlText, cachesApi = global.caches, metadata = {}) {
     if (!target || !xmlText || !cachesApi) return;
-    const settings = await readLiteLawCacheSettings();
-    if (settings.frequency === 'always') return;
-    await withLawCache(async () => {
+    await withLawCache(async settings => {
+      if (settings.frequency === 'always') return;
       const cache = await cachesApi.open(LITE_LAW_CACHE_NAME);
       const body = new TextEncoder().encode(JSON.stringify({ ...metadata, xmlText }));
       const bytes = body.byteLength;
       const limit = settings.capacity;
       const key = getLiteLawDataUrl(target);
+      // A slower tab may finish parsing after a more recent download.
+      if (metadata.downloadedAt) {
+        if (obsoleteLawCacheWrite(key, metadata.downloadedAt)) return;
+        const previous = await cache.match(key);
+        const saved = Number(previous?.headers.get('x-saved'));
+        if (saved >= metadata.downloadedAt && saved <= Date.now()) return;
+      }
       if (bytes > Math.min(limit, 8 * 1024 * 1024)) {
         await trimLawCaches(cache, LITE_LAW_CACHE_NAME, limit, 0, '', cachesApi);
         return;
       }
-      await trimLawCaches(cache, LITE_LAW_CACHE_NAME, limit, bytes, key, cachesApi);
-      await putLawCacheEntry(cache, LITE_LAW_CACHE_NAME, key, new Response(body, { headers: {
+      await trimLawCaches(cache, LITE_LAW_CACHE_NAME, limit, bytes, key, cachesApi, new Response(body, { headers: {
         'content-type': 'application/json', 'x-saved': String(metadata.downloadedAt || Date.now()),
         'x-accessed': String(Date.now()), 'x-bytes': String(bytes), 'x-sha256': await lawCacheDigest(body),
-      } }), cachesApi);
+      } }));
     });
   }
 
@@ -1590,7 +1730,7 @@
     });
   }
 
-  async function getLawReferencesData(lawId, runtime = global.chrome?.runtime, context) {
+  async function getLawReferencesData(lawId, runtime = global.chrome?.runtime, context, isCurrent = () => true) {
     if (!lawId || !runtime?.sendMessage) return {};
     const api = REVERSE_REFERENCE_SOURCE === 'api';
     const normal = api && !context;
@@ -1598,10 +1738,12 @@
       if (api && !context) {
         const start = Date.now();
         while (!(context = global.EgovNormalLawContext?.get(lawId))) {
+          if (!isCurrent()) return {};
           if (Date.now() - start > 15000) throw new Error('法令ファイルの読み込み完了を確認できませんでした。再読み込み後にお試しください');
           await new Promise(resolve => setTimeout(resolve, 100));
         }
       }
+      if (!isCurrent()) return {};
       const response = await runtime.sendMessage({
         type: 'egov-get-imported-law-references',
         lawId, context,
@@ -1688,13 +1830,18 @@
     REFERENCES_LAWS_STORE,
     REFERENCES_META_STORE,
     REVERSE_REFERENCE_SCOPE_KEY,
+    canCacheLawReferences,
+    shouldPrefetchLawReferences,
     applyReferenceLinksInBatches,
     buildLawUrl,
     buildProvisionCopyPayload,
     cacheLiteLawXml,
+    discardInvalidLiteLaw,
     readCachedLiteLaw,
+    isNormalLawHtml,
     withLawCache,
     trimLawCaches,
+    obsoleteLawCacheWrite,
     putLawCacheEntry,
     deleteLawCacheEntry,
     touchLawCacheEntry,

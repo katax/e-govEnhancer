@@ -20,6 +20,7 @@
     formatProvisionNumber,
     formatProvisionSourcePathFromEgovUrl,
     getJapanDateString,
+    getLawFields,
     getLawReferencesData,
     getLiteLawDataUrl,
     getReferenceDomParts,
@@ -1338,6 +1339,59 @@
     };
   }
 
+  // Both freshly generated and cached links split text nodes. Preserve the live
+  // Range objects already registered with CSS.highlights, including partial hits.
+  function replaceDefinitionText(node, fragment) {
+    const { marks } = searchState;
+    if (!marks.length || !CSS.highlights) {
+      node.replaceWith(fragment);
+      return;
+    }
+
+    // Index endpoints only when a search actually overlaps lazy link creation.
+    const index = searchState.endpoints ?? new WeakMap();
+    function addEndpoint(text, range, start) {
+      if (!index.has(text)) index.set(text, []);
+      index.get(text).push({ range, start });
+    }
+    if (!searchState.endpoints) {
+      for (const range of marks) {
+        addEndpoint(range.startContainer, range, true);
+        addEndpoint(range.endContainer, range, false);
+      }
+      searchState.endpoints = index;
+    }
+    const endpoints = index.get(node);
+    if (!endpoints || fragment.textContent !== node.data) {
+      node.replaceWith(fragment);
+      return;
+    }
+
+    // Hits are in document order. At a split, the end belongs to the preceding
+    // text node and the next start belongs to the following one.
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode();
+    let base = 0;
+    const moves = [];
+    for (const { range, start } of endpoints) {
+      if ((start ? range.startContainer : range.endContainer) !== node) continue;
+      const offset = start ? range.startOffset : range.endOffset;
+      const character = start ? offset : offset - 1;
+      while (text && character >= base + text.length) {
+        base += text.length;
+        text = walker.nextNode();
+      }
+      if (!text || character < base) break; // The observer rebuilds any invalid ranges.
+      moves.push({ range, start, text, offset: offset - base });
+    }
+    node.replaceWith(fragment);
+    for (const { range, start, text, offset } of moves) {
+      if (start) range.setStart(text, offset);
+      else range.setEnd(text, offset);
+      addEndpoint(text, range, start);
+    }
+  }
+
   function markDefinedTermsInArticle(article, matcher, cachePlan = null) {
     if (!(article instanceof Element) || !matcher) return 0;
     const { byTerm, pattern } = matcher;
@@ -1386,7 +1440,7 @@
       if (!changed) continue;
       if (cachePlan) cachePlan.push({path:cachePositions.get(textNode), text, matches});
       if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
-      textNode.parentNode.replaceChild(fragment, textNode);
+      replaceDefinitionText(textNode, fragment);
     }
     return markedCount;
   }
@@ -1402,7 +1456,8 @@
         if (article) liteDefinitionMarkQueue.delete(article);
         if (article?.isConnected && !liteDefinitionMarkedArticles.has(article)) {
           const session = liteDefinitionCacheSession;
-          const restored = session ? await session.apply(article, article.id, liteDefinitionMap, 'lite-defined-term', shouldSkipDefinitionTextNode).catch(() => null) : null;
+          const restored = session ? await session.apply(article, article.id, liteDefinitionMap, 'lite-defined-term',
+            shouldSkipDefinitionTextNode, replaceDefinitionText).catch(() => null) : null;
           if (generation !== liteDefinitionGeneration || !liteDefTooltipEnabled || !article.isConnected) return;
           liteDefinitionMarkedArticles.add(article);
           if (restored?.count == null) {
@@ -1528,26 +1583,23 @@
     const headerHeight = headerIsVisible && document.body.dataset.compareMode !== 'on'
       ? header.getBoundingClientRect().height
       : 0;
-    const headingSelectors = [
-      '.law-part-heading',
-      '.law-chapter-heading',
-      '.law-section-heading',
-      '.law-subsection-heading',
-      '.law-division-heading',
-      '.law-supplement-heading',
-    ];
-    const directHeadingSelector = `:scope > ${headingSelectors.join(', :scope > ')}`;
-
-    contentEl.querySelectorAll('.law-sticky-heading').forEach((heading) => {
+    // Index the first direct heading per container for this layout pass only.
+    const headings = contentEl.querySelectorAll('.law-sticky-heading');
+    const heights = new Map();
+    for (const heading of headings) {
+      if (!heights.has(heading.parentElement)) {
+        heights.set(heading.parentElement, heading.getBoundingClientRect().height);
+      }
+    }
+    for (const heading of headings) {
       let stickyTop = headerHeight;
       let ancestor = heading.parentElement?.parentElement;
       while (ancestor && contentEl.contains(ancestor)) {
-        const ancestorHeading = ancestor.querySelector(directHeadingSelector);
-        if (ancestorHeading) stickyTop += ancestorHeading.getBoundingClientRect().height;
+        stickyTop += heights.get(ancestor) ?? 0;
         ancestor = ancestor.parentElement;
       }
       heading.style.setProperty('--law-heading-sticky-top', `${stickyTop}px`);
-    });
+    }
   }
 
   function renderLaw(law, doc) {
@@ -1638,9 +1690,9 @@
     return renderParsedLawXml(parseLawXmlForRender(xmlText));
   }
 
-  async function loadLiteLawDirectly() {
+  async function loadLiteLawDirectly(force = forceLiteDownload) {
     // バックグラウンドが旧版のままでも表示できるよう、従来の安全な取得順を残す。
-    const cached = forceLiteDownload ? null : await readCachedLiteLaw(revisionIdParam || lawId);
+    const cached = force ? null : await readCachedLiteLaw(revisionIdParam || lawId);
     if (cached) return { ok: true, ...cached, fromCache: true };
     await loadRevisions();
     currentRevisionId = revisionIdParam || findCurrentLawRevisionId(revisions);
@@ -1651,18 +1703,17 @@
     const xmlText = await response.text();
     if (!xmlText.trim()) throw new Error('Law XML was empty');
     const downloadedAt = Date.now();
-    await cacheLiteLawXml(revisionIdParam || lawId, xmlText, globalThis.caches,
-      { downloadedAt, currentRevisionId, revisions }).catch(() => {});
-    return { ok: true, cacheTarget: target, currentRevisionId, revisions, xmlText, downloadedAt };
+    return { ok: true, cacheTarget: revisionIdParam || lawId, currentRevisionId, revisions, xmlText,
+      downloadedAt, needsSave: true, freshHistory: revisions.length > 0 };
   }
 
   let referenceLawContext = null;
-  async function finishLawLoad() {
+  async function finishLawLoad(savedOnly = false) {
     const generation = lawLoadGeneration;
     const wasEnabled = externalReferencesEnabled;
     externalReferencesEnabled = false;
     const stored = await chrome.storage.local.get([EXTERNAL_REFERENCES_AUTO_ENABLE_KEY]).catch(() => ({}));
-    if (wasEnabled || stored[EXTERNAL_REFERENCES_AUTO_ENABLE_KEY] === true && externalReferencesAutoEnable) {
+    if (!savedOnly && (wasEnabled || stored[EXTERNAL_REFERENCES_AUTO_ENABLE_KEY] === true && externalReferencesAutoEnable)) {
       runWhenIdle(() => {
         if (generation === lawLoadGeneration) void enableExternalReferenceLinks({ silent: true });
       }, 600);
@@ -1691,10 +1742,16 @@
   });
 
   let lawLoadGeneration = 0;
-  function scheduleLiteLawUpdateCheck(displayedRevision, generation) {
+  function scheduleLiteLawUpdateCheck(displayedRevision, generation, freshHistory) {
     const updates = globalThis.EgovLawUpdates;
     if (localRule || !updates.isCurrentView(location.href, 'lite', lawId)
         || !updates.isValidRevision(displayedRevision, 'lite', lawId)) return;
+    const latest = updates.latestEnforcedRevision(freshHistory, 'lite', lawId,
+      new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10));
+    if (latest) {
+      updates.setButtonState(document.getElementById('lite-redownload-button'), latest !== displayedRevision);
+      return;
+    }
     // Let the rendered document paint before starting the metadata request.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (generation !== lawLoadGeneration) return;
@@ -1707,10 +1764,99 @@
     }));
   }
 
+  function parseDownloadedLaw(result) {
+    const parsed = parseLawXmlForRender(result.xmlText);
+    const { doc, law } = parsed;
+    const body = firstChildOfTag(law, 'LawBody');
+    const id = doc.querySelector('law_info > law_id')?.textContent.trim();
+    const revision = doc.querySelector('revision_info > law_revision_id')?.textContent.trim();
+    const expected = revisionIdParam || result.currentRevisionId;
+    if (!body || !childElements(body).some(el => !['LawTitle', 'TOC'].includes(el.tagName) && el.textContent.trim())
+        || doc.querySelector('html') || doc.querySelector('error_info')?.textContent.trim() || (id && id !== lawId)
+        || (revision && (!revision.startsWith(lawId + '_') || (expected && revision !== expected)))) {
+      throw new Error('取得した法令本文または改正版を確認できませんでした。');
+    }
+    return parsed;
+  }
+
+  async function requestLiteBody(force) {
+    const reply = await chrome.runtime.sendMessage({
+      type: 'egov-load-lite-law', lawId, revisionId: revisionIdParam, force,
+    }).catch(() => null);
+    // An old worker may not know the message. A reported download failure,
+    // however, must not start a second pair of network requests.
+    if (reply?.ok === false) throw new Error(reply.error || '法令を取得できませんでした。');
+    if (!reply?.xmlText) return loadLiteLawDirectly(force);
+    return reply;
+  }
+
+  async function loadVerifiedLiteBody(generation) {
+    const target = revisionIdParam || lawId;
+    let result = await requestLiteBody(forceLiteDownload);
+    if (generation !== lawLoadGeneration) return;
+    try {
+      return { result, parsed: parseDownloadedLaw(result) };
+    } catch (error) {
+      if (!result.fromCache) throw error;
+      await shared.discardInvalidLiteLaw(target, result).catch(() => {});
+      if (generation !== lawLoadGeneration) return;
+      result = await requestLiteBody(true);
+      return { result, parsed: parseDownloadedLaw(result) };
+    }
+  }
+
+  async function saveRenderedLiteLaw(result) {
+    const metadata = { downloadedAt: result.downloadedAt, currentRevisionId, revisions };
+    if (result.saveToken) {
+      const reply = await chrome.runtime.sendMessage({ type: 'egov-commit-lite-law', token: result.saveToken })
+        .catch(() => null);
+      // Worker restarted or lost the acknowledgement. The shared write checks
+      // the download time again under the lock, including after an eviction.
+      if (reply && !reply.retryLocally) return;
+    }
+    await cacheLiteLawXml(revisionIdParam || lawId, result.xmlText, globalThis.caches, metadata);
+  }
+
+  async function offerSavedLiteLaw(generation) {
+    const target = revisionIdParam || lawId;
+    const saved = await readCachedLiteLaw(target, globalThis.caches, { allowExpired: true });
+    if (!saved || generation !== lawLoadGeneration) return;
+    let parsed;
+    try { parsed = parseDownloadedLaw(saved); }
+    catch (_) {
+      await shared.discardInvalidLiteLaw(target, saved).catch(() => {});
+      return;
+    }
+    const date = new Date(saved.downloadedAt).toLocaleString('ja-JP', { hour12: false });
+    const notice = document.createElement('p');
+    notice.className = 'normal-cache-fallback-notice';
+    notice.textContent = '保存版・最新性未確認（取得日時 ' + date + '）';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.textContent = '保存版を開く';
+    open.addEventListener('click', async () => {
+      if (generation !== lawLoadGeneration) return;
+      revisions = Array.isArray(saved.revisions) ? saved.revisions : [];
+      currentRevisionId = revisionIdParam || saved.currentRevisionId || '';
+      renderRevisionSelect();
+      renderParsedLawXml(parsed);
+      open.remove();
+      document.getElementById('lite-cache-date').textContent = notice.textContent;
+      jumpToInitialHash();
+      await finishLawLoad(true);
+    }, { once: true });
+    notice.append(' ', open);
+    contentEl.append(notice);
+  }
+
   async function loadLaw() {
     const generation = ++lawLoadGeneration;
     resetLiteArticleBookmarkGutters();
     referenceLawContext = null;
+    if (referencePrefetchPending) {
+      referencePrefetchPending = false;
+      syncViewerToggleButtons();
+    }
     referenceAnalysisGeneration++;
     globalThis.EgovLawUpdates.setButtonState(document.getElementById('lite-redownload-button'), false);
     if (!lawId) {
@@ -1732,9 +1878,16 @@
           const info=globalThis.EgovNormalCacheReader.html(record,contentEl);
           lawTitleText=info.title;lawNumText=info.lawNum;titleEl.textContent=info.title;
         }
+        if (record.partial) {
+          document.getElementById('normal-cache-fallback-notice').textContent =
+            '保存版を表示しています。全文の保存を確認できないため、条文が欠けている可能性があります。';
+        }
+        if (record.used?.length) {
+          void chrome.runtime.sendMessage({type:'egov-normal-offline-displayed', used:record.used}).catch(() => {});
+        }
         revisionSelect.innerHTML='<option>通常モードの保存済み本文</option>';
         revisionSelect.disabled=true;
-        document.getElementById('lite-cache-date').textContent='法令ファイル取得日時：'+new Date(record.downloadedAt).toLocaleString('ja-JP');
+        document.getElementById('lite-cache-date').textContent='保存版・最新性未確認　法令ファイル取得日時：'+new Date(record.downloadedAt).toLocaleString('ja-JP');
         document.getElementById('lite-redownload-button').textContent='e-Govで再接続';
         jumpToInitialHash();
         return;
@@ -1756,18 +1909,16 @@
         if (!referenceBodyMode) await finishLawLoad();
         return;
       }
-      // Return XML directly so display also works when caching is disabled or full.
-      let result = await chrome.runtime.sendMessage({
-        type: 'egov-load-lite-law', lawId, revisionId: revisionIdParam, force: forceLiteDownload,
-      }).catch(error => ({ ok: false, error: error?.message || String(error || '') }));
+      const verified = await loadVerifiedLiteBody(generation);
       if (generation !== lawLoadGeneration) return;
-      if (!result?.ok || !result.xmlText) result = await loadLiteLawDirectly();
-      if (generation !== lawLoadGeneration) return;
-      if (!result?.ok || !result.xmlText) throw new Error(result?.error || 'Law XML could not be loaded');
+      const { result, parsed } = verified;
       revisions = Array.isArray(result.revisions) ? result.revisions : [];
-      currentRevisionId = revisionIdParam || result.currentRevisionId || currentRevisionId;
+      currentRevisionId = revisionIdParam || result.currentRevisionId || '';
       renderRevisionSelect();
-      const displayedRevision = renderLawXml(result.xmlText) || currentRevisionId;
+      const displayedRevision = renderParsedLawXml(parsed) || currentRevisionId;
+      if (result.needsSave && !result.fromCache) {
+        void saveRenderedLiteLaw(result).catch(() => {});
+      }
       const revisionDate = revisionIdParam?.match(/^[0-9A-Z]{15}_(\d{4})(\d{2})(\d{2})_/);
       referenceLawContext = { mode: 'lite', lawId, view: revisionIdParam || 'current',
         revisionId: displayedRevision, downloadedAt: result.downloadedAt,
@@ -1780,7 +1931,8 @@
       }).catch(() => null) : Promise.resolve();
       runWhenIdle(() => {
         if (generation !== lawLoadGeneration) return;
-        void invalidation.then(() => {
+        void invalidation.then(async () => {
+          if (!await globalThis.EgovShared.shouldPrefetchLawReferences(referenceContext)) return;
           if (generation !== lawLoadGeneration) return;
           referencePrefetchPending = true;
           syncViewerToggleButtons();
@@ -1806,7 +1958,7 @@
       document.getElementById('lite-cache-date').textContent = Number.isFinite(date.getTime())
         ? '法令ファイル取得日時：' + date.toLocaleString('ja-JP', { hour12: false }) : '法令ファイル取得日時：不明';
 
-      scheduleLiteLawUpdateCheck(displayedRevision, generation);
+      scheduleLiteLawUpdateCheck(displayedRevision, generation, result.freshHistory ? revisions : null);
 
       await finishLawLoad();
     } catch (error) {
@@ -1815,6 +1967,7 @@
       if (!renderedTarget) {
         articleElementsCache = [];
         contentEl.innerHTML = `<p class="viewer-error">条文の読み込みに失敗しました。${escapeHtml(error.message || '')}</p>`;
+        if (!localRule && !normalCacheUrl) await offerSavedLiteLaw(generation);
       }
     }
   }
@@ -3390,6 +3543,10 @@
     const viewportTop = compareMode ? leftPaneEl.getBoundingClientRect().top : 0;
     const normalizedRatio = Math.max(0, Math.min(1, Number(ratio) || 0));
     const y = viewportTop + (compareMode ? leftPaneEl.clientHeight : window.innerHeight) * normalizedRatio;
+    return articleAtClientY(articles, y);
+  }
+
+  function articleAtClientY(articles, y) {
     let low = 0;
     let high = articles.length - 1;
     let currentIndex = 0;
@@ -3518,7 +3675,10 @@
     input.setSelectionRange(initial.length, initial.length);
   }
 
+  let searchScrollController = null;
+
   function clearSearchMarks() {
+    searchScrollController?.abort();
     searchRangeObserver.disconnect();
     if (CSS.highlights) {
       CSS.highlights.delete('egov-lite-search');
@@ -3528,7 +3688,7 @@
     searchState = { marks: [], current: -1, query: '' };
   }
 
-  function scrollRangeToView(range) {
+  function scrollRangeToView(range, behavior = scrollBehavior) {
     const rect = range.getBoundingClientRect();
     const searchDialog = activeDialog?.dataset.dialogType === 'search'
       ? activeDialog.querySelector('.lite-dialog')
@@ -3543,7 +3703,7 @@
       const targetOffset = Math.min(pane.clientHeight - gap, Math.max(preferredOffset, unobscuredOffset));
       pane.scrollTo({
         top: Math.max(0, rect.top - paneRect.top + pane.scrollTop - targetOffset),
-        behavior: scrollBehavior,
+        behavior,
       });
       return;
     }
@@ -3551,8 +3711,52 @@
     const targetOffset = Math.min(window.innerHeight - gap, Math.max(preferredOffset, dialogBottom + gap));
     window.scrollTo({
       top: Math.max(0, rect.top + window.scrollY - targetOffset),
-      behavior: scrollBehavior,
+      behavior,
     });
+  }
+
+  function scrollToSearchHit(range) {
+    searchScrollController?.abort();
+    const controller = new AbortController();
+    searchScrollController = controller;
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      window.addEventListener(type, stop, { capture: true, passive: true, signal });
+    }
+
+    // content-visibility can change the document height after a long jump.
+    // Stop as soon as the hit is visible, or the user takes over.
+    let remaining = 6;
+    let frame;
+    let timeout;
+    const check = () => {
+      if (signal.aborted || !range.startContainer.isConnected || range !== searchState.marks[searchState.current]) return stop();
+      const rect = range.getBoundingClientRect();
+      const pane = compareMode ? leftPaneEl.getBoundingClientRect() : null;
+      const top = Math.max(pane?.top ?? 0, activeDialog?.querySelector('.lite-dialog')?.getBoundingClientRect().bottom ?? 0);
+      if (rect.bottom > top && rect.top < (pane?.bottom ?? innerHeight)) return stop();
+      scrollRangeToView(range, 'instant');
+      if (--remaining) frame = requestAnimationFrame(check);
+      else stop();
+    };
+    signal.addEventListener('abort', () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+      searchScrollController = null;
+    }, { once: true });
+    scrollRangeToView(range);
+    if (scrollBehavior === 'smooth') {
+      const scroller = compareMode ? leftPaneEl : document;
+      scroller.addEventListener('scrollend', () => {
+        clearTimeout(timeout);
+        frame = requestAnimationFrame(check);
+      }, { once: true, signal });
+      // A scroll that starts at the clamped limit may not fire scrollend.
+      timeout = setTimeout(check, 1500);
+    } else {
+      frame = requestAnimationFrame(check);
+    }
   }
 
   function markCurrentSearch(scroll = true) {
@@ -3564,7 +3768,7 @@
       selection?.removeAllRanges();
       selection?.addRange(current.cloneRange());
     }
-    if (scroll) scrollRangeToView(current);
+    if (scroll) scrollToSearchHit(current);
   }
 
   function collectSearchMarks(query) {
@@ -3807,12 +4011,27 @@
     return liteProvisionItemsCache;
   }
 
-  function currentArticleIndex(items) {
-    const y = window.scrollY + 120;
+  function provisionIndexAtY(items, y, bookmark = false) {
+    // Only inspect descendants of the visible article. Reading offscreen
+    // paragraphs forces layout even with content-visibility:auto.
+    const article = articleAtClientY(articleElementsCache, y);
+    const start = article ? items.findIndex(item => item.el === article) : -1;
+    if (start === 0 && article.getBoundingClientRect().top > y) return 0;
+    if (start >= 0 && article.isConnected && article.getBoundingClientRect().top <= y) {
+      let selected = start;
+      for (let i = start + 1; i < items.length; i++) {
+        if (items[i].type === 'article') break;
+        if (items[i].el.getBoundingClientRect().top <= y) selected = i;
+        else if (bookmark) break;
+      }
+      return selected;
+    }
+    // A filtered bookmark list may lack the article itself.
     let idx = 0;
-    items.forEach((item, i) => {
-      if (item.el.getBoundingClientRect().top + window.scrollY <= y) idx = i;
-    });
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].el.getBoundingClientRect().top <= y) idx = i;
+      else if (bookmark) break;
+    }
     return idx;
   }
 
@@ -4085,12 +4304,7 @@
     const anchorTop = compareMode
       ? paneRect.top + leftPaneEl.clientHeight * 0.25
       : window.innerHeight * 0.25;
-    let current = items[0];
-    for (const item of items) {
-      if (item.el.getBoundingClientRect().top <= anchorTop + 1) current = item;
-      else break;
-    }
-    return current;
+    return items[provisionIndexAtY(items, anchorTop + 1, true)];
   }
 
   function jumpToLiteArticleBookmark(row) {
@@ -4596,7 +4810,7 @@
     const urlEl = body.querySelector('#lite-link-preview-url');
     const metaLineEl = body.querySelector('#lite-link-preview-meta');
     const textEl = body.querySelector('#lite-link-preview-text');
-    let selected = currentArticleIndex(items);
+    let selected = provisionIndexAtY(items, 120);
     function update(scroll = false) {
       const item = items[selected];
       urlEl.textContent = buildProvisionCopyPayload(item, 'url');

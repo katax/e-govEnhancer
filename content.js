@@ -166,6 +166,7 @@
   let externalReferencesEnabled = false;
   let externalReferencesLoading = false;
   let referenceAnalysisGeneration = 0;
+  let referenceArticle = null;
   let referenceTargetElementIndex = new Map();
   let activeReferencesPopup = null;
   let inyoDialogBridgeInjected = false;
@@ -198,6 +199,7 @@
   let textHighlightUnrestoredRecords = [];
   let textHighlightUnrestoredSignature = '';
   let textHighlightUnrestoredStablePasses = 0;
+  let textHighlightUnrestoredSince = 0;
   let textHighlightRestoreNoticeIgnored = false;
   let textHighlightPendingStorageRecords = null;
   let textHighlightRecordsLoaded = false;
@@ -1015,14 +1017,19 @@
     textHighlightUnrestoredRecords = [];
     textHighlightUnrestoredSignature = '';
     textHighlightUnrestoredStablePasses = 0;
+    textHighlightUnrestoredSince = 0;
     document.querySelector('#egov-ext-text-highlight-restore-notice')?.remove();
   }
 
   function canRestoreTextHighlights() {
+    return textHighlightFeatureEnabled && isLawTextView();
+  }
+
+  function isLawTextView() {
     const selected = document.querySelector('input[name="segments-provisionviews"]:checked')?.value
       || document.querySelector('select[name="dropdown-provisionviews"]')?.value;
     const tab = selected || new URLSearchParams(location.search).get('tab');
-    if (!textHighlightFeatureEnabled || ['compare', 'cite', 'cited'].includes(tab)) return false;
+    if (['compare', 'cite', 'cited'].includes(tab)) return false;
     // e-Gov can switch its rendered view before updating the URL.
     for (const selector of ['#provisionview .provisioncomparison', '#provisionview .provisioncited']) {
       const panel = document.querySelector(selector);
@@ -1048,6 +1055,7 @@
       textHighlightRestoreNoticeTimer = 0;
       textHighlightUnrestoredSignature = '';
       textHighlightUnrestoredStablePasses = 0;
+      textHighlightUnrestoredSince = 0;
       return;
     }
     if (signature === textHighlightUnrestoredSignature) {
@@ -1055,8 +1063,9 @@
     } else {
       textHighlightUnrestoredSignature = signature;
       textHighlightUnrestoredStablePasses = 1;
+      textHighlightUnrestoredSince = Date.now();
     }
-    if (textHighlightUnrestoredStablePasses < 3) {
+    if (textHighlightUnrestoredStablePasses < 3 || Date.now() - textHighlightUnrestoredSince < 5000) {
       textHighlightRestoreNoticeTimer = setTimeout(() => {
         textHighlightRestoreNoticeTimer = 0;
         restoreTextHighlights().catch(() => {});
@@ -1095,13 +1104,14 @@
     let attemptedCount = 0;
     const fallbackAnchorIndexRef = { value: null };
     for (const record of displayRecords) {
-      if (!canRestoreTextHighlights()) break;
       if (connectedRecordIds.has(record.id)) continue;
       if (restoreTextHighlightRecord(record, fallbackAnchorIndexRef)) {
         connectedRecordIds.add(record.id);
       }
       if (++attemptedCount % 25 === 0) {
         await new Promise((resolve) => requestAnimationFrame(resolve));
+        // e-Gov can switch views while restoration is yielded.
+        if (!canRestoreTextHighlights()) break;
       }
     }
     if (!canRestoreTextHighlights()) {
@@ -2261,7 +2271,14 @@
     }
 
     function queueMutations(mutations) {
+      const removedGroups = new Set();
+      const groupSelector = '.egov-ext-muted-paren[data-group]';
       for (const mutation of mutations) {
+        for (const node of mutation.removedNodes) {
+          if (!(node instanceof Element) || node.isConnected) continue;
+          if (node.matches(groupSelector)) removedGroups.add(node.dataset.group);
+          for (const span of node.querySelectorAll(groupSelector)) removedGroups.add(span.dataset.group);
+        }
         for (const node of mutation.addedNodes) {
           if (!root.contains(node)) continue;
           if (node instanceof Element && !node.closest('.egov-ext-muted-paren')) queueSubtree(node);
@@ -2269,6 +2286,12 @@
             const sentence = getParenProcessingContainer(node.parentElement);
             if (sentence) queueSentence(sentence);
           }
+        }
+      }
+      // A group can span several text nodes and links. Keep its connected fragments.
+      for (const id of removedGroups) {
+        if (!getMutedParenGroupElements(id).length && activeMutedParenGroup === id) {
+          activeMutedParenGroup = '';
         }
       }
     }
@@ -3978,12 +4001,6 @@
     return `条文 ${index + 1}`;
   }
 
-  function buildArticleLinkUrl(articleEl) {
-    const lawId = getCurrentLawIdFromUrl();
-    if (!lawId || !articleEl?.id) return '';
-    return `${buildLawUrl(lawId)}#${encodeURIComponent(articleEl.id)}`;
-  }
-
   function parseProvisionPath(id) {
     const rawId = String(id || '');
     const articleMatch = rawId.match(/-At_([\d_]+)/);
@@ -4827,29 +4844,25 @@
     return bodyText;
   }
 
-  function collectProvisionLinkTargets() {
-    const selectors = [
-      '[id*="-At_"]',
-      '[id*="-Pr_"]',
-      '[id*="-Pa_"]',
-      '[id*="-Co_"]',
-      '[id*="-It_"]',
-      '[id*="-Sg_"]',
-    ];
+  function collectProvisionLinkTargets(withParts = false) {
     const seen = new Set();
-    return [...document.querySelectorAll(selectors.join(','))]
-      .filter((el) => el?.id && parseProvisionPath(el.id))
-      .filter((el) => {
-        if (seen.has(el.id)) return false;
-        seen.add(el.id);
-        return true;
-      });
+    const targets = [];
+    // parseProvisionPath requires an article marker even for paragraphs/items.
+    for (const el of document.querySelectorAll('[id*="-At_"]')) {
+      if (seen.has(el.id)) continue;
+      const parts = parseProvisionPath(el.id);
+      if (!parts) continue;
+      seen.add(el.id);
+      targets.push(withParts ? { el, parts } : el);
+    }
+    return targets;
   }
 
   function getProvisionLinkCopyItems() {
-    const parsedTargets = collectProvisionLinkTargets()
-      .map((el, index) => ({ el, index, parts: parseProvisionPath(el.id) }))
-      .filter((item) => item.parts);
+    const lawId = getCurrentLawIdFromUrl();
+    if (!lawId) return [];
+    const prefix = buildLawUrl(lawId) + '#';
+    const parsedTargets = collectProvisionLinkTargets(true);
     const articleParagraphs = new Map();
 
     for (const { parts } of parsedTargets) {
@@ -4859,7 +4872,7 @@
     }
 
     return parsedTargets
-      .map(({ el, index, parts }) => {
+      .map(({ el, parts }, index) => {
         const numberLabel = formatProvisionNumber(parts, el) || getArticleLinkLabel(el, index);
         const copyNumberLabel = formatProvisionNumberForCopy(parts, el, articleParagraphs) || numberLabel;
         return {
@@ -4868,10 +4881,9 @@
           parts,
           numberLabel,
           copyNumberLabel,
-          url: buildArticleLinkUrl(el),
+          url: prefix + encodeURIComponent(el.id),
         };
-      })
-      .filter((item) => item?.url);
+      });
   }
 
   function getLawNameForCopy() {
@@ -5819,7 +5831,9 @@
 
   function clearExternalReferenceLinks() {
     hideReferencesPopup();
+    referenceTargetElementIndex.clear();
     document.querySelectorAll('.egov-ext-reference-clickable').forEach((el) => {
+      externalReferencesByElement.delete(el);
       el.classList.remove('egov-ext-reference-clickable');
       delete el.dataset.egovReferenceTargetKey;
       delete el.dataset.egovReferenceSupplementArticle;
@@ -5838,7 +5852,7 @@
       targetKey,
       sources,
       sourceMap: externalReferencesByElement,
-      isEnabled: () => externalReferencesEnabled,
+      isEnabled: () => externalReferencesEnabled && externalReferencesByElement.has(clickable),
       showPopup: showReferencesPopup,
     });
   }
@@ -5858,9 +5872,7 @@
     });
   }
 
-  async function applyExternalReferenceLinksForLaw(lawReferences) {
-    const generation = ++referenceAnalysisGeneration;
-    const isCurrent = () => externalReferencesEnabled && generation === referenceAnalysisGeneration;
+  async function applyExternalReferenceLinksForLaw(lawReferences, isCurrent) {
     const { includeInternal, includeExternal } = getReverseReferenceScopeFlags(reverseReferenceScope);
     const work = globalThis.EgovShared;
     const externalReferences = includeExternal ? await work.mergeLawReferencesAsync([lawReferences], isCurrent) : {};
@@ -5890,48 +5902,83 @@
     });
   }
 
-  async function enableExternalReferenceLinks({ silent = false } = {}) {
-    if (externalReferencesEnabled) return true;
-    if (externalReferencesLoading) return false;
+  // The tab switch replaces the article DOM while the user's toggle stays on.
+  function syncExternalReferenceArticle() {
+    if (!externalReferencesEnabled || referenceArticle?.isConnected) return;
+    if (referenceArticle) {
+      referenceAnalysisGeneration++;
+      referenceArticle = null;
+      externalReferencesLoading = false;
+      clearExternalReferenceLinks();
+      updateHeaderToggleButtonStates();
+    }
+    if (!externalReferencesLoading && isLawTextView() && getAllArticles().length) {
+      void loadExternalReferenceLinks(true);
+    }
+  }
+
+  async function loadExternalReferenceLinks(silent) {
+    const generation = ++referenceAnalysisGeneration;
+    const isCurrent = () => generation === referenceAnalysisGeneration && referenceArticle?.isConnected;
     externalReferencesLoading = true;
     updateHeaderToggleButtonStates();
     let finishNotice = () => {};
     try {
       const ready = await waitForArticles(10000);
+      if (generation !== referenceAnalysisGeneration || !isLawTextView()) return false;
       if (!ready) {
+        externalReferencesEnabled = false;
         if (!silent) showPageIndicator('条文の読み込み完了後にもう一度試してください');
         return false;
       }
 
+      referenceArticle = getAllArticles()[0];
+      if (!isCurrent()) return false;
       const stored = await chrome.storage.local.get([REVERSE_REFERENCE_SCOPE_KEY]).catch(() => ({}));
+      if (!isCurrent()) return false;
       reverseReferenceScope = normalizeReverseReferenceScope(
         stored[REVERSE_REFERENCE_SCOPE_KEY] ?? reverseReferenceScope
       );
       const { includeExternal } = getReverseReferenceScopeFlags(reverseReferenceScope);
-      const referenceViewAtRequest = location.href;
+      const referenceViewAtRequest = location.pathname + location.search;
       if (!silent) finishNotice = showPageIndicator('逆参照リンクを設定しています…', null, { persistent: true });
       const lawReferences = includeExternal
-        ? await getLawReferencesData(getCurrentLawIdFromUrl())
+        ? await getLawReferencesData(getCurrentLawIdFromUrl(), chrome.runtime, undefined, isCurrent)
         : {};
-      if (location.href !== referenceViewAtRequest) return false;
-      externalReferencesEnabled = true;
-      if (!await applyExternalReferenceLinksForLaw(lawReferences)) return false;
+      if (!isCurrent() || location.pathname + location.search !== referenceViewAtRequest) return false;
+      if (!await applyExternalReferenceLinksForLaw(lawReferences, isCurrent)) return false;
       finishNotice('逆参照リンクを設定しました');
       return true;
     } catch (error) {
+      if (!isCurrent()) return false;
+      disableExternalReferenceLinks({ silent: true });
       finishNotice();
       showPageIndicator(`逆参照リンクを取得できませんでした：${error.message || error}`);
       return false;
     } finally {
       finishNotice();
-      externalReferencesLoading = false;
-      updateHeaderToggleButtonStates();
+      if (generation === referenceAnalysisGeneration) {
+        externalReferencesLoading = false;
+        updateHeaderToggleButtonStates();
+      }
     }
+  }
+
+  async function enableExternalReferenceLinks({ silent = false } = {}) {
+    if (externalReferencesEnabled) return true;
+    externalReferencesEnabled = true;
+    if (!isLawTextView()) {
+      updateHeaderToggleButtonStates();
+      return true;
+    }
+    return loadExternalReferenceLinks(silent);
   }
 
   function disableExternalReferenceLinks({ silent = false } = {}) {
     if (!externalReferencesEnabled) return;
     externalReferencesEnabled = false;
+    externalReferencesLoading = false;
+    referenceArticle = null;
     referenceAnalysisGeneration += 1;
     clearExternalReferenceLinks();
     updateHeaderToggleButtonStates();
@@ -7442,6 +7489,7 @@
     const DC = '[０-９0-9]+';                // 全角・半角数字クラス
     const KANJI_RE  = /^[一二三四五六七八九十百千]+$/;
     const CIRCLE_RE = /^[①-⑳]$/;
+    const ITEM_NUMBER_RE = /^\([０-９0-9]+\)$/;
     const kanjiArticle = new RegExp(`第(${KC})条((?:の${KC})*)`, 'g');
     const kanjiBranch = new RegExp(`の(${KC})`, 'g');
     const kanjiParagraph = new RegExp(`第(${KC})項`, 'g');
@@ -7458,6 +7506,14 @@
 
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
+        // 「第」がない場合は、単独の号番号だけが変換対象。
+        if (!node.data.includes('第')) {
+          const t = node.data.trim();
+          const candidate = numberMode === 'kanji'
+            ? t.length <= 4 && KANJI_RE.test(t)
+            : CIRCLE_RE.test(t) || ITEM_NUMBER_RE.test(t);
+          if (!candidate) return NodeFilter.FILTER_REJECT;
+        }
         if (node.parentElement?.closest('.egov-ext-overlay')) return NodeFilter.FILTER_REJECT;
         const tag = node.parentElement?.tagName?.toLowerCase();
         if (['script', 'style', 'noscript'].includes(tag)) return NodeFilter.FILTER_REJECT;
@@ -7522,7 +7578,7 @@
           const t = n.textContent.trim();
           if (CIRCLE_RE.test(t)) {
             n.textContent = n.textContent.replace(t, circledToKanji(t));
-          } else if (/^\([０-９0-9]+\)$/.test(t)) {
+          } else if (ITEM_NUMBER_RE.test(t)) {
             const nn = parseInt(fw2hw(t.slice(1, -1)), 10);
             const kanji = nn >= 1 ? (numToKanjiStr(nn) || String(nn)) : t.slice(1, -1);
             n.textContent = n.textContent.replace(t, kanji);
@@ -7820,6 +7876,7 @@
       shouldInvalidate: shouldInvalidateArticleCache,
       onInvalidate() {
         invalidateArticleCache();
+        syncExternalReferenceArticle();
         runWhenIdle(() => renderArticleBookmarkGutters(), 500);
         if (textHighlightFeatureEnabled) scheduleTextHighlightRestore();
         if (defTooltipEnabled && postLoadEnrichmentReady) scheduleApplyDefinitionTooltips();

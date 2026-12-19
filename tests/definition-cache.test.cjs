@@ -39,6 +39,16 @@ test('bundled definitions persist without a remote acquisition timestamp and inv
   await s.store.put(local,record);s.advance(86400000*400);
   assert.ok(await s.store.get(local));assert.equal(await s.store.get({...local,version:'2:new-package'}),null);
 });
+test('incremental definition saves merge matching parts only', async()=>{
+  const {store,context}=setup();
+  const delta={signature:record.signature,parts:{B:{plan:[]}}};
+  assert.equal(await store.put(context,delta),false);
+  assert.ok(await store.put(context,{...record,parts:{A:{plan:[]}}}));
+  assert.equal(await store.put(context,{...delta,signature:'wrong'}),false);
+  assert.equal(await store.put({...context,downloadedAt:context.downloadedAt+1},delta),false);
+  assert.ok(await store.put(context,delta));
+  assert.deepEqual(Object.keys((await store.get(context)).parts),['A','B']);
+});
 test('invalid identities, foreign messages and storage failures are rejected without affecting law data',async()=>{
   const s=setup();assert.equal(await s.store.put({...s.context,lawId:'invalid'},record),false);
   assert.equal(s.listeners[0]({type:'egov-definition-cache',action:'put',context:s.context,record},{id:'foreign'},()=>assert.fail()),undefined);

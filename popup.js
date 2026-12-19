@@ -30,6 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
   } = app;
   const searchForm    = document.getElementById('searchForm');
   const searchInput   = document.getElementById('searchInput');
+  const searchIconSvg = document.querySelector('.search-icon svg').outerHTML;
   const shortcutStatus = document.getElementById('shortcutStatus');
   const resultsEl     = document.getElementById('searchResults');
   const histPanelEl   = document.getElementById('historyPanel');
@@ -122,25 +123,19 @@ document.addEventListener('DOMContentLoaded', () => {
     updateLiteModeTitleBadge();
   }
 
-  chrome.storage.local.get(['liteModeDefault'])
-    .then(({ liteModeDefault: stored }) => {
-      liteModeDefault = stored === true;
-      updateLiteModeTitleBadge();
-    })
-    .catch(() => {});
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && (changes.favorites || changes.favFolders || changes.folderCollapsed)) {
+  function applyLocalChanges(changes) {
+    if (changes.favorites || changes.favFolders || changes.folderCollapsed) {
       if (changes.favorites) favorites = changes.favorites.newValue || [];
       if (changes.favFolders) favFolders = changes.favFolders.newValue || [];
       if (changes.folderCollapsed) folderCollapsed = changes.folderCollapsed.newValue || {};
       if (historyMode === 'favorites') renderFavoritesPanel();
       updateShortcutStatus();
     }
-    if (area === 'local' && changes.liteModeDefault) {
+    if (changes.liteModeDefault) {
       liteModeDefault = changes.liteModeDefault.newValue === true;
       updateLiteModeTitleBadge();
     }
-  });
+  }
 
   function shouldOpenLite(forceAlternate = false) {
     return forceAlternate ? !liteModeDefault : liteModeDefault;
@@ -372,23 +367,53 @@ document.addEventListener('DOMContentLoaded', () => {
   searchInput.focus();
   showEmptyState();
 
-  // 初回表示をブロックしない。履歴とコマンド指定モードは描画後に反映する。
-  const historiesReady = loadHistories();
-  historiesReady
-    .then(async () => {
-      const { requestedPopupMode = '' } = await chrome.storage.session.get('requestedPopupMode').catch(() => ({ requestedPopupMode: '' }));
-      const initialMode = requestedPopupMode === 'law' || requestedPopupMode === 'favorites'
-        ? requestedPopupMode
-        : null;
+  // 起動直後の入力・手動切替を、後から届いたコマンドで取り消さない。
+  let initialModePending = true;
+  favFolderBtn.disabled = true;
+  const popupStorageKeys = [
+    'queryHistory', 'openedLawHistory', 'favorites', 'favFolders', 'folderCollapsed', 'liteModeDefault',
+  ];
+  // 初期データの取得中に届いた変更は、取得時点の値より優先する。
+  let startupChanges = {};
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (!startupChanges) return applyLocalChanges(changes);
+    for (const key of popupStorageKeys) {
+      if (changes[key]) startupChanges[key] = changes[key].newValue;
+    }
+  });
+
+  // 検索欄を初期化してから、履歴・設定と起動モードを並行して取得する。
+  const popupDataReady = chrome.storage.local.get(popupStorageKeys).catch(() => ({}));
+  const popupModeReady = chrome.storage.session.get('requestedPopupMode')
+    .then(({ requestedPopupMode }) => {
       chrome.storage.session.remove('requestedPopupMode').catch(() => {});
-      if (initialMode) {
-        showHistoryPanel(initialMode);
-      } else if (historyMode === null && !searchInput.value.trim()) {
-        showEmptyState();
-      }
-      updateShortcutStatus();
+      return requestedPopupMode;
     })
-    .catch(() => {});
+    .catch(() => '');
+  const historiesReady = popupDataReady.then(stored => {
+    const data = { ...stored, ...startupChanges };
+    startupChanges = null;
+    if (Array.isArray(data.queryHistory))     queryHistory     = data.queryHistory;
+    if (Array.isArray(data.openedLawHistory)) openedLawHistory = data.openedLawHistory;
+    if (Array.isArray(data.favorites))        favorites        = data.favorites;
+    if (Array.isArray(data.favFolders))       favFolders       = data.favFolders;
+    if (data.folderCollapsed && typeof data.folderCollapsed === 'object') folderCollapsed = data.folderCollapsed;
+    liteModeDefault = data.liteModeDefault === true;
+    updateLiteModeTitleBadge();
+    favFolderBtn.disabled = false;
+
+    if (!initialModePending) {
+      if (historyMode === 'favorites' && isShortcutQuery(searchInput.value)) updateShortcutStatus();
+      else if (historyMode) showHistoryPanel(historyMode);
+      else if (!isComposing && !searchInput.value.trim()) showEmptyState();
+    }
+  });
+  Promise.all([historiesReady, popupModeReady]).then(([, mode]) => {
+    if (!initialModePending || isComposing || searchInput.value.trim()) return;
+    if (mode === 'law' || mode === 'favorites') showHistoryPanel(mode);
+    else showEmptyState();
+  });
   document.addEventListener('keydown', (e) => {
     setCtrlPressed(e.ctrlKey || e.key === 'Control');
   }, true);
@@ -426,6 +451,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // IME変換中は起動コードの候補だけを表示し、法令検索は確定後に実行
   // ================================================
   searchInput.addEventListener('compositionstart', () => {
+    initialModePending = false;
     compositionShortcut = null;
     lawSearch.cancel();
     clearTimeout(debounceTimer);
@@ -468,6 +494,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 通常入力（IME非使用時・400msデバウンス）
   // ================================================
   searchInput.addEventListener('input', (event) => {
+    initialModePending = false;
     lawSearch.cancel();
     showLoading(false);
     if (historyMode !== null && (searchInput.value.length > 0 || isComposing) && !isShortcutQuery(searchInput.value)) {
@@ -722,6 +749,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 履歴パネル 表示・切替
   // ================================================
   function showHistoryPanel(mode) {
+    initialModePending = false;
     lawSearch.cancel();
     clearTimeout(debounceTimer);
     showLoading(false);
@@ -786,7 +814,7 @@ document.addEventListener('DOMContentLoaded', () => {
       li.className      = 'result-item';
       li.dataset.histIdx = String(i);
       li.innerHTML =
-        `<span class="hist-icon">🔍</span>` +
+        `<span class="hist-icon">${searchIconSvg}</span>` +
         `<span class="hist-text">${escapeHtml(query)}</span>` +
         `<button class="hist-del-btn" title="削除 (Ctrl+Del)">×</button>`;
 
@@ -841,7 +869,7 @@ document.addEventListener('DOMContentLoaded', () => {
       let inner = '';
       if (mode === 'search') {
         inner =
-          `<span class="hist-icon">🔍</span>` +
+          `<span class="hist-icon">${searchIconSvg}</span>` +
           `<span class="hist-text">${escapeHtml(item)}</span>`;
       } else if (mode === 'law') {
         const fav = isFavorite(item.lawId);
@@ -1647,6 +1675,8 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (error) {
         remoteError = error;
       }
+      // 検索が先に完了しても、保存済みの履歴・お気に入りを反映してから表示する。
+      await historiesReady;
       if (!request.isCurrent()) return;
       if (remoteError && localLaws.length === 0) throw remoteError;
       const hasMore = laws.length > 30;
@@ -1667,21 +1697,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // ================================================
   // 履歴・お気に入り管理
   // ================================================
-  async function loadHistories() {
-    try {
-      const data = await chrome.storage.local.get([
-        'queryHistory', 'openedLawHistory', 'favorites', 'favFolders', 'folderCollapsed', 'liteModeDefault',
-      ]);
-      if (Array.isArray(data.queryHistory))     queryHistory     = data.queryHistory;
-      if (Array.isArray(data.openedLawHistory)) openedLawHistory = data.openedLawHistory;
-      if (Array.isArray(data.favorites))        favorites        = data.favorites;
-      if (Array.isArray(data.favFolders))       favFolders       = data.favFolders;
-      liteModeDefault = data.liteModeDefault === true;
-      updateLiteModeTitleBadge();
-      if (data.folderCollapsed && typeof data.folderCollapsed === 'object') folderCollapsed = data.folderCollapsed;
-    } catch (_) {}
-  }
-
   function updateShortcutStatus() {
     const code = normalizeShortcutQuery(searchInput.value);
     const isCode = isShortcutQuery(code);

@@ -9,6 +9,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 
 function cacheEnvironment() {
   const stores = new Map(), settings = { normalResponseCacheFrequency: 'manual', normalResponseCacheCapacityMiB: 4 };
+  const touches = {};
   let now = Date.now(), matches = 0, writes = 0, lock = Promise.resolve();
   const caches = {
     keys: async () => [...stores.keys()],
@@ -28,14 +29,96 @@ function cacheEnvironment() {
     class Clock extends Date { static now() { return now; } }
     const realm = vm.createContext({
       Date: Clock, crypto: webcrypto, URL, TextEncoder, Response, Headers, caches,
-      chrome: { storage: { local: { get: async () => ({ ...settings }), set: async values => Object.assign(settings, values) } } },
+      chrome: { storage: {
+        local: { get: async () => ({ ...settings }), set: async values => Object.assign(settings, values) },
+        session: { get: async () => ({ ...touches }), set: async values => Object.assign(touches, values),
+          remove: async key => { delete touches[key]; } },
+      } },
       navigator: { locks: { request: (_, task) => { const next = lock.then(task, task); lock = next.catch(() => {}); return next; } } },
     });
     vm.runInContext(read('shared/egov-shared.js'), realm);
     return realm.EgovShared;
   }
-  return { context, caches, stores, settings, matches: () => matches, writes: () => writes, advance: ms => { now += ms; } };
+  return { context, caches, stores, settings, matches: () => matches, writes: () => writes,
+    now: () => now, advance: ms => { now += ms; } };
 }
+
+for (const delay of [10, 61000]) test('another viewer refreshes eviction order after ' + delay + 'ms', async () => {
+  const env = cacheEnvironment(), a = env.context(), b = env.context();
+  env.settings.normalResponseCacheCapacityMiB = 1;
+  const save = id => a.cacheLiteLawXml(id, id.repeat(365000));
+  await save('A'); env.advance(1); await save('B'); env.advance(delay);
+  await b.readCachedLiteLaw('A'); env.advance(1); await save('C');
+  assert.ok(await a.readCachedLiteLaw('A'));
+  assert.equal(await a.readCachedLiteLaw('B'), null);
+  assert.ok(await a.readCachedLiteLaw('C'));
+});
+
+test('failed insertion never evicts and interrupted cleanup resumes under a new lock', async () => {
+  const env = cacheEnvironment(), shared = env.context();
+  env.settings.normalResponseCacheCapacityMiB = 1;
+  const save = id => shared.cacheLiteLawXml(id, id.repeat(365000));
+  await save('A'); env.advance(1); await save('B'); env.advance(1);
+  const open = env.caches.open;
+  const fail = method => {
+    env.caches.open = async name => {
+      const cache = await open(name);
+      cache[method] = async () => { throw Error('interrupted'); };
+      return cache;
+    };
+  };
+  fail('put');
+  await assert.rejects(save('C'), /interrupted/);
+  env.caches.open = open;
+  const cache = await open('egov-lite-law-xml-v4');
+  assert.equal((await cache.keys()).length, 2);
+  assert.equal(await env.context().readCachedLiteLaw('C'), null);
+  assert.equal((await cache.keys()).length, 2);
+  fail('delete');
+  await assert.rejects(save('C'), /interrupted/);
+  assert.equal((await cache.keys()).length, 3);
+  assert.ok(await env.context().readCachedLiteLaw('B'));
+  assert.ok(env.settings.lawCachePendingTrim);
+  await assert.rejects(save('D'), /interrupted/);
+  env.caches.open = open;
+  const restarted = env.context();
+  assert.ok(await restarted.readCachedLiteLaw('C'));
+  assert.equal(await restarted.readCachedLiteLaw('A'), null);
+  assert.ok(await restarted.readCachedLiteLaw('B'));
+  assert.equal(env.settings.lawCachePendingTrim, null);
+});
+
+test('late writes cannot resurrect an evicted version, even after worker restart', async () => {
+  const env = cacheEnvironment(), shared = env.context(), old = env.now();
+  env.settings.normalResponseCacheCapacityMiB = 1;
+  for (const id of ['A','B','C']) {
+    env.advance(10);
+    await shared.cacheLiteLawXml(id, id.repeat(365000), env.caches, {downloadedAt:env.now()});
+  }
+  const restarted = env.context();
+  await restarted.cacheLiteLawXml('A', 'stale', env.caches, {downloadedAt:old});
+  assert.equal(await restarted.readCachedLiteLaw('A'), null);
+  assert.ok(await restarted.readCachedLiteLaw('B'));
+  env.advance(1);
+  await restarted.cacheLiteLawXml('A', 'fresh', env.caches, {downloadedAt:env.now()});
+  assert.equal((await restarted.readCachedLiteLaw('A')).xmlText, 'fresh');
+});
+
+test('blocked writes honor frequency and capacity at lock acquisition', async () => {
+  for (const always of [true, false]) {
+    const env = cacheEnvironment(), shared = env.context(), peer = env.context();
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const block = shared.withLawCache(() => gate);
+    const save = peer.cacheLiteLawXml('A', 'x'.repeat(1200000));
+    await new Promise(resolve => setImmediate(resolve));
+    if (always) env.settings.normalResponseCacheFrequency = 'always';
+    else env.settings.normalResponseCacheCapacityMiB = 1;
+    release();
+    await Promise.all([block, save]);
+    assert.equal(env.writes(), 0);
+  }
+});
 
 test('repeated cache writes reuse metadata instead of reading every saved response', async () => {
   const env = cacheEnvironment(), shared = env.context();
@@ -46,6 +129,34 @@ test('repeated cache writes reuse metadata instead of reading every saved respon
   assert.equal(env.matches(), 100); // One reconstruction after restart.
   await restarted.cacheLiteLawXml('another', '<Law>test</Law>');
   assert.equal(env.matches(), 100);
+});
+
+test('cold cache reads are bounded, preserve eviction order and drain before unlocking on error', async () => {
+  const env = cacheEnvironment(), shared = env.context();
+  const name = 'egov-test', cache = await env.caches.open(name);
+  const urls = Array.from({ length: 20 }, (_, i) => 'https://example.test/' + i);
+  const headers = { 'x-saved': '1', 'x-bytes': '10' };
+  for (const url of urls) await cache.put(url, new Response(null, { headers }));
+  const access = await env.caches.open('egov-law-cache-access-v1');
+  await access.put(urls[0], new Response(null, { headers: { ...headers, 'x-accessed': '5' } }));
+  let active = 0, peak = 0, fail = true;
+  const match = cache.match;
+  cache.match = async key => {
+    if (fail && key.url === urls[2]) throw Error('read failure');
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise(resolve => setTimeout(resolve, key.url === urls[1] ? 10 : 0));
+    active--;
+    return match(key);
+  };
+  const trim = () => shared.withLawCache(() => shared.trimLawCaches(cache, name, 180, 0, urls[3], env.caches));
+  await assert.rejects(trim(), /read failure/);
+  assert.equal(active, 0);
+  assert.equal((await cache.keys()).length, 20);
+  fail = false;
+  await trim();
+  assert.ok(peak > 1 && peak <= 8);
+  assert.deepEqual((await cache.keys()).map(k => k.url), urls.filter(url => url !== urls[1]));
 });
 
 test('warm reads retain the download date and persist only access metadata after a minute', async () => {
@@ -173,6 +284,31 @@ test('highlight restoration yields by attempts for all failures and mixed succes
       assert.equal(frames, 5);
     }
   }
+});
+
+test('normal memo restoration rechecks the view after yielding, not per connected range', async () => {
+  const code = read('content.js');
+  const records = new Map(Array.from({length: 100}, (_, id) => [String(id), {id: String(id)}]));
+  let checks = 0, attempts = 0, enabled = true;
+  const ranges = { yellow: [...records.values()] };
+  const realm = vm.createContext({
+    document: { querySelector: () => ({}) }, textHighlightRecords: records, textHighlightRanges: ranges,
+    textHighlightRangeRecordId: new Map(ranges.yellow.map(r => [r, r.id])),
+    textHighlightRangeMatchesRecord: (range, record) => range === record,
+    getTextHighlightDisplayRecords: () => [...records.values()], loadTextHighlightRecords: async () => {},
+    canRestoreTextHighlights: () => { checks++; return enabled; },
+    restoreTextHighlightRecord: () => { attempts++; return true; },
+    requestAnimationFrame: callback => { enabled = false; callback(); },
+    refreshTextHighlightColor() {}, scheduleTextHighlightRestoreNotice() {}, clearTextHighlightRestoreNotice() {},
+  });
+  vm.runInContext(code.slice(code.indexOf('  async function restoreTextHighlights('),
+    code.indexOf('  function scheduleTextHighlightRestore(')), realm);
+  await realm.restoreTextHighlights();
+  assert.equal(attempts, 0);
+  assert.equal(checks, 3);
+  ranges.yellow = [];
+  await realm.restoreTextHighlights();
+  assert.equal(attempts, 25);
 });
 
 test('normal memo restoration skips compare/cite, including a tab change during loading', async () => {

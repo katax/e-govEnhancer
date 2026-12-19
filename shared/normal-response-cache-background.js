@@ -2,17 +2,11 @@
 (() => {
   const ORIGIN = 'https://laws.e-gov.go.jp';
   const CACHE = 'egov-normal-responses-v1';
-  const { NORMAL_RESPONSE_CACHE_LIMITS, normalizeNormalResponseCacheCapacity,
-    NORMAL_RESPONSE_CACHE_FREQUENCY_KEY, normalizeNormalResponseCacheFrequency,
-    withLawCache: withCache, trimLawCaches, putLawCacheEntry, deleteLawCacheEntry,
-    touchLawCacheEntry } = globalThis.EgovShared;
+  const { withLawCache: withCache, trimLawCaches, putLawCacheEntry, deleteLawCacheEntry,
+    touchLawCacheEntry, obsoleteLawCacheWrite } = globalThis.EgovShared;
   const MAX_ITEM = 8 * 1024 * 1024;
-  async function capacityBytes() {
-    const key = NORMAL_RESPONSE_CACHE_LIMITS.storageKey;
-    const settings = await chrome.storage.local.get(key);
-    return normalizeNormalResponseCacheCapacity(settings[key]) * 1024 * 1024;
-  }
   const digest = globalThis.EgovShared.lawCacheDigest;
+  const { isNormalLawHtml } = globalThis.EgovShared;
   const japanDay = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
 
   function validate(message, sender) {
@@ -50,23 +44,37 @@
     return { lawId, request, bodyKey };
   }
 
-  const trim = (cache, limit, incomingBytes, replacementKey) =>
-    trimLawCaches(cache, CACHE, limit, incomingBytes, replacementKey);
+  // One static response can serve a current view and several dated views.
+  // Carry aliases across replacements only for the same law, kind and edition.
+  function bindViews(binding, previous, hash) {
+    if (!binding['x-normal-view'] || !previous) return binding;
+    const revision = binding['x-normal-revision'];
+    if (previous.get('x-normal-law') !== binding['x-normal-law'] ||
+        previous.get('x-normal-kind') !== binding['x-normal-kind'] ||
+        previous.get('x-normal-revision') !== revision ||
+        (!/^\d+_\d+$/.test(revision) && previous.get('x-sha256') !== hash)) return binding;
+    const first = previous.get('x-normal-view');
+    if (!first) return binding;
+    const aliases = new Set((previous.get('x-normal-aliases') || '').split(',').filter(Boolean));
+    aliases.add(binding['x-normal-view']);
+    aliases.delete(first);
+    binding['x-normal-view'] = first;
+    if (aliases.size) binding['x-normal-aliases'] = [...aliases].join(',');
+    return binding;
+  }
 
   async function handle(message, sender) {
     const valid = validate(message, sender);
     if (!valid) return null;
-    const settings = await chrome.storage.local.get(NORMAL_RESPONSE_CACHE_FREQUENCY_KEY);
-    const frequency = normalizeNormalResponseCacheFrequency(settings[NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]);
-    if (frequency === 'always') return message.action === 'get' ? { bypass: true } : null;
     if (message.action === 'get' && message.force === true) return { bypass: true };
     const identity = JSON.stringify(['scheduled-v2', chrome.runtime.getManifest().version, message.build,
       valid.lawId, valid.request.method, valid.request.url, valid.bodyKey, valid.request.headers]);
     // Cache Storage accepts HTTP(S) keys only; this synthetic URL is never fetched.
     const key = `${ORIGIN}/__enhancer_normal_cache__/${await digest(identity)}`;
-    const cache = await caches.open(CACHE);
     if (message.action === 'get') {
-      return withCache(async () => {
+      return withCache(async ({frequency, canUpdate}) => {
+        if (frequency === 'always') return { bypass: true };
+        const cache = await caches.open(CACHE);
         const response = await cache.match(key);
         if (!response) return null;
         const saved = Number(response.headers.get('x-saved'));
@@ -74,19 +82,22 @@
         const days = { daily: 1, weekly: 7, monthly: 30 }[frequency];
         if (days && Date.now() - saved >= days * 86400000) return { bypass: true };
         const text = await response.text();
-        if (!text || text.length > MAX_ITEM || await digest(text) !== response.headers.get('x-sha256')) {
-          await deleteLawCacheEntry(cache, CACHE, key);
+        if (!text || text.length > MAX_ITEM || await digest(text) !== response.headers.get('x-sha256') ||
+            (valid.request.method === 'GET' && !isNormalLawHtml(text))) {
+          if (canUpdate) await deleteLawCacheEntry(cache, CACHE, key);
           return null;
         }
-        await touchLawCacheEntry(CACHE, key, response);
-        const binding = globalThis.EgovNormalCacheFallback?.binding(sender.url, valid.request) || {};
-        if (Object.entries(binding).some(([name,value])=>response.headers.get(name)!==value)) {
+        const binding = bindViews(globalThis.EgovNormalCacheFallback?.binding(sender.url, valid.request) || {},
+          response.headers, response.headers.get('x-sha256'));
+        if (canUpdate && Object.entries(binding).some(([name,value])=>response.headers.get(name)!==value)) {
           const headers = new Headers(response.headers);
           for(const [name,value] of Object.entries(binding))headers.set(name,value);
+          if (!binding['x-normal-aliases']) headers.delete('x-normal-aliases');
+          headers.set('x-accessed', String(Date.now()));
           await putLawCacheEntry(cache,CACHE,key,new Response(text,{headers}));
-        }
+        } else if (canUpdate) await touchLawCacheEntry(CACHE, key, response);
         return { text, contentType: response.headers.get('content-type'), downloadedAt: saved };
-      });
+      }, {allowReadOnly: true});
     }
     const value = message.value;
     if (!value || typeof value.text !== 'string' || !value.text || value.text.length > MAX_ITEM
@@ -96,21 +107,26 @@
       if (!/^application\/json(?:;|$)/i.test(value.contentType)) return null;
       const parsed = JSON.parse(value.text);
       if (!parsed?.result?.success) return null;
-      // e-Gov also labels its already-decoded law HTML as application/gzip.
-    } else if (!/^(?:text\/html|application\/gzip)(?:;|$)/i.test(value.contentType)) return null;
+      if (valid.request.url.endsWith('/SelectLawTextData.json') &&
+          globalThis.EgovNormalCacheFallback && !globalThis.EgovNormalCacheFallback.matchesSelection(
+            parsed.result.searchResult_array, JSON.parse(valid.request.body).selTextList)) return null;
+    } else if (!/^(?:text\/html|application\/gzip)(?:;|$)/i.test(value.contentType) ||
+               !isNormalLawHtml(value.text)) return null;
     const encoded = new TextEncoder().encode(value.text);
     const bytes = encoded.byteLength;
     if (bytes > MAX_ITEM) return null;
-    const downloadedAt = Number.isFinite(value.downloadedAt) && value.downloadedAt > 0
-      && value.downloadedAt <= Date.now() && Date.now() - value.downloadedAt < 60000 ? value.downloadedAt : Date.now();
+    const downloadedAt = value.downloadedAt ?? Date.now();
     const hash = await digest(encoded);
-    const write = async () => {
-      const limit = await capacityBytes();
+    const write = async ({frequency, capacity: limit}) => {
+      if (frequency === 'always' || obsoleteLawCacheWrite(key, downloadedAt)) return;
+      const cache = await caches.open(CACHE);
+      const prior = await cache.match(key);
+      const previous = Number(prior?.headers.get('x-saved'));
+      if (previous > downloadedAt && previous <= Date.now()) return;
       // Do not reserve space for an uncacheable response; still honor a reduced limit.
-      if (bytes > limit) { await trim(cache, limit, 0, ''); return; }
-      await trim(cache, limit, bytes, key);
-      await putLawCacheEntry(cache, CACHE, key, new Response(encoded, { headers: {
-        ...(globalThis.EgovNormalCacheFallback?.binding(sender.url, valid.request) || {}),
+      if (bytes > limit) { await trimLawCaches(cache, CACHE, limit, 0, ''); return; }
+      await trimLawCaches(cache, CACHE, limit, bytes, key, caches, new Response(encoded, { headers: {
+        ...bindViews(globalThis.EgovNormalCacheFallback?.binding(sender.url, valid.request) || {}, prior?.headers, hash),
         'content-type': value.contentType, 'x-saved': String(downloadedAt),
         'x-accessed': String(Date.now()), 'x-bytes': String(bytes), 'x-sha256': hash,
       } }));

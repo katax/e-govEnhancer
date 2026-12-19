@@ -147,7 +147,7 @@ test('static law HTML is limited to the same law and revision-shaped paths', asy
   const s = setup();
   const request = { method: 'GET', body: '', headers: [],
     url: `${ORIGIN}/data/Act/${LAW}/641200_1/${LAW}_20260724_508AC0000000066_law.html` };
-  const value = { text: '<article>law</article>', contentType: 'text/html; charset=utf-8' };
+  const value = { text: '<section class="Article" id="Mp-At_1">law</section>', contentType: 'text/html; charset=utf-8' };
   await s.call({ action: 'put', request, value });
   assert.equal((await s.call({ request })).text, value.text);
   assert.equal(await s.call({ request: { ...request, url: request.url.replaceAll(LAW, '129AC0000000089') } }), null);
@@ -170,7 +170,7 @@ const sizedValue = bytes => {
   return { text: JSON.stringify(base), contentType: 'application/json' };
 };
 
-test('capacity pressure evicts least recently used, not earliest saved, before insertion', async () => {
+test('capacity pressure evicts least recently used, not earliest saved, after insertion', async () => {
   const s = setup();
   s.capacity(1);
   const value = sizedValue(400000);

@@ -94,9 +94,13 @@ test('rendered native page prefetches while OFF, reuses cache, and invalidates o
     return route.abort();
   });
   await context.addInitScript({ content: `
-    window.chrome = { storage: { local: { get: async () => ({normalResponseCacheFrequency:'daily'}) } }, runtime: {
+    window.settings = {normalResponseCacheFrequency:'daily'};
+    window.chrome = { storage: { local: { get: async keys => {
+      if (Array.isArray(keys) && keys.includes('reverseReferenceScope')) window.checkedScope = true;
+      return settings;
+    } } }, runtime: {
       sendMessage: async message => {
-        if(message.type === 'egov-invalidate-law-references') {await EgovInyoApi.invalidate(message.context);return {ok:true};}
+        if(message.type === 'egov-invalidate-law-references') {await EgovInyoApi.invalidate(message.context);window.invalidatedAt=message.context.downloadedAt;return {ok:true};}
         if(message.type === 'egov-prepare-law-references') {await EgovInyoApi.prepare(message.context);if(window.pausePreparation)await new Promise(resolve=>window.releasePreparation=resolve);window.preparedAt=message.context.downloadedAt;return {ok:true};}
         if(message.type === 'egov-get-imported-law-references') {
           try { return {ok:true,lawReferences:await EgovInyoApi.get(message.context)}; }
@@ -132,6 +136,17 @@ test('rendered native page prefetches while OFF, reuses cache, and invalidates o
   await page.waitForFunction(at=>window.preparedAt===at,at);
   await page.waitForFunction(()=>!EgovNormalLawContext.isPreparing());
   assert.equal(calls, 1);
+  // Readiness accepts nested text but not empty markup. Never concatenate the entire law.
+  assert.deepEqual(await page.evaluate(id => {
+    const root = document.getElementById('provisionview');
+    Object.defineProperty(root, 'textContent', { get() { throw Error('read entire law'); }, configurable: true });
+    root.innerHTML = '<span>　 </span><!--本文--><div><b></b></div>';
+    const empty = EgovNormalLawContext.get(id);
+    root.querySelector('b').textContent = '第二条　法令本文';
+    const ready = EgovNormalLawContext.get(id)?.lawId;
+    delete root.textContent;
+    return [empty, ready];
+  }, lawId), [null, lawId]);
   assert.equal(await page.locator('.egov-ext-reference-clickable').count(),0);
   const result = await page.evaluate(lawId => EgovShared.getLawReferencesData(lawId), lawId);
   assert.ok(result['2']); assert.equal(calls, 1);
@@ -143,10 +158,21 @@ test('rendered native page prefetches while OFF, reuses cache, and invalidates o
   await page.waitForFunction(at=>window.preparedAt===at,at+1000);
   await page.evaluate(lawId => EgovShared.getLawReferencesData(lawId), lawId);
   assert.equal(calls, 2);
+  for (const [i, settings] of [{reverseReferenceScope:'internal'}, {normalResponseCacheFrequency:'always'}].entries()) {
+    await page.evaluate(s => { window.settings=s; window.checkedScope=false; window.preparedAt=null; }, settings);
+    const timestamp = at + 2000 + i;
+    await metadata(timestamp);
+    await page.waitForFunction(at => window.invalidatedAt === at && window.checkedScope, timestamp);
+    assert.equal(await page.evaluate(() => EgovNormalLawContext.isPreparing() || !!window.preparedAt), false);
+    assert.equal(calls, 2);
+  }
+  assert.ok((await page.evaluate(lawId => EgovShared.getLawReferencesData(lawId), lawId))['2']);
+  assert.equal(calls, 3);
   assert.deepEqual(errors, []);
 });
 
-for (const auto of [false, true]) test(`real Lite viewer defers reverse references until body rendering (auto=${auto})`, async t => {
+for (const [auto, frequency] of [[false,'daily'], [true,'daily'], [false,'always'], [true,'always']])
+test(`real Lite viewer defers reverse references until body rendering (auto=${auto}, ${frequency})`, async t => {
   const context = await browser.newContext(); t.after(() => context.close());
   let calls = 0;
   await context.route('**/*', async route => {
@@ -162,12 +188,12 @@ for (const auto of [false, true]) test(`real Lite viewer defers reverse referenc
     return route.fulfill({ body: read(file), contentType: file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' });
   });
   await context.addInitScript({ content: `
-    const stored = {externalReferencesAutoEnable:${auto},reverseReferenceScope:'external',liteDefTooltipEnabled:false,normalResponseCacheFrequency:'daily'};
+    const stored = {externalReferencesAutoEnable:${auto},reverseReferenceScope:'external',liteDefTooltipEnabled:false,normalResponseCacheFrequency:'${frequency}'};
     window.chrome = {storage:{onChanged:{addListener(){}},local:{get:async()=>stored,set:async()=>{},remove:async()=>{}}},runtime:{
       getURL:file=>'https://lite.test/'+file,
       sendMessage:async message=>{
-        if(message.type==='egov-invalidate-law-references') {await EgovInyoApi.invalidate(message.context);return {ok:true};}
-        if(message.type==='egov-prepare-law-references') {await EgovInyoApi.prepare(message.context);if(!${auto})await new Promise(resolve=>window.releasePreparation=resolve);window.prefetchComplete=true;return {ok:true};}
+        if(message.type==='egov-invalidate-law-references') {await EgovInyoApi.invalidate(message.context);window.invalidated=true;return {ok:true};}
+        if(message.type==='egov-prepare-law-references') {window.prefetchStarted=true;await EgovInyoApi.prepare(message.context);if(!${auto})await new Promise(resolve=>window.releasePreparation=resolve);window.prefetchComplete=true;return {ok:true};}
         if(message.type==='egov-load-lite-law') return new Promise(resolve=>{window.resolveLaw=resolve;});
         if(message.type==='egov-get-imported-law-references') {
           window.referenceRequestRendered=!!document.querySelector('.law-article');
@@ -193,7 +219,16 @@ for (const auto of [false, true]) test(`real Lite viewer defers reverse referenc
     xmlText:'<Law><LawNum>試験法律</LawNum><LawBody><LawTitle>試験法</LawTitle><MainProvision><Article Num="2"><ArticleTitle>第二条</ArticleTitle><Paragraph Num="1"><ParagraphNum>１</ParagraphNum><ParagraphSentence><Sentence>試験本文。</Sentence></ParagraphSentence></Paragraph></Article></MainProvision></LawBody></Law>'}), lawId);
   await page.waitForSelector('.law-article');
   assert.equal(calls, 0);
-  if (!auto) {
+  if (frequency === 'always') {
+    await page.waitForFunction(()=>window.invalidated);
+    await page.evaluate(()=>flushIdle());
+    assert.equal(await page.evaluate(()=>!!window.prefetchStarted),false);
+    if (!auto) {
+      assert.equal(calls, 0);
+      assert.equal(await page.locator('#external-references-button').isDisabled(),false);
+      await page.locator('#external-references-button').click();
+    }
+  } else if (!auto) {
     await page.waitForFunction(()=>{flushIdle();return typeof window.releasePreparation==='function';});
     assert.equal(await page.locator('#external-references-button').isDisabled(),true);
     await page.evaluate(()=>releasePreparation());

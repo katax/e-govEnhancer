@@ -29,7 +29,8 @@ async function open(t,lite){
     const rawExtract=extractDefinitions;extractDefinitions=(...args)=>{extractions++;return rawExtract(...args);};
     const rawMark=${lite?'markDefinedTermsInArticle':'markDefinedTerms'};
     ${lite?'markDefinedTermsInArticle':'markDefinedTerms'}=(...args)=>{markings++;return rawMark(...args);};
-    window.definitionTest={start:async()=>{${lite?`referenceLawContext={mode:'lite',lawId,view:'current',downloadedAt:bodyAt};renderLawXml(${JSON.stringify(xml)});`:'await applyDefinitionTooltips();'}},
+    window.definitionTest={start:async(search)=>{${lite?`referenceLawContext={mode:'lite',lawId,view:'current',downloadedAt:bodyAt};renderLawXml(${JSON.stringify(xml)});
+      if(search){findInPage(search);window.initialHits=[...CSS.highlights.get('egov-lite-search')];}`:'await applyDefinitionTooltips();'}},
       off:()=>{${lite?'liteDefTooltipEnabled=false;clearLiteDefinitionTooltips();':'defTooltipEnabled=false;clearDefinitionTooltips();'}}};
   `;
   await context.route('**/*',route=>{
@@ -40,12 +41,12 @@ async function open(t,lite){
     return route.fulfill({body,contentType:file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html'});
   });
   const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));t.after(()=>assert.deepEqual(errors,[]));
-  const load=async({failure=false,fresh=false}={})=>{
+  const load=async({failure=false,fresh=false,search=''}={})=>{
     await page.goto(lite?origin+'/viewer.html?lawId='+lawId:origin+'/law/'+lawId);
     await page.evaluate(({failure,fresh})=>{window.failure=failure;if(fresh)window.bodyAt+=1000;},{failure,fresh});
     if(!lite){for(const file of ['shared/egov-app.js','shared/definition-cache.js','content-controller.js'])await page.addScriptTag({content:read(file)});
       await page.addScriptTag({content:read('content.js').replace('  startWhenDomReady(initializeLawPageFeatures);',()=>hooks)});}
-    await page.evaluate(()=>definitionTest.start());
+    await page.evaluate(query=>definitionTest.start(query),search);
     try {
       await page.waitForFunction(()=>document.querySelectorAll('.egov-ext-defined-term,.lite-defined-term').length===3,null,{timeout:3000});
       if(!failure && await page.evaluate(()=>extractions>0))await page.waitForFunction(()=>definitionWrites>0,null,{timeout:3000});
@@ -56,6 +57,52 @@ async function open(t,lite){
   };
   return {page,load};
 }
+test('definition cache ignores bookmark controls in signatures and paths, and bypasses disabled storage',async t=>{
+  const {page,load}=await open(t,true);
+  await load();
+  const result=await page.evaluate(async()=>{
+    const ctx={mode:'lite',lawId:'405AC0000000088',view:'test',downloadedAt:Date.now()};
+    const root=document.createElement('article');
+    root.innerHTML='<div class="law-num">1</div><p>用語を確認</p>';
+    const gutter=document.createElement('button');
+    gutter.type='button';gutter.className='lite-bookmark-gutter';gutter.dataset.bookmarkTargetKey='1';
+    root.prepend(gutter);
+    root.querySelector('div').classList.add('lite-bookmark-number-host');
+    const p=root.querySelector('p'),node=p.firstChild;
+    const api=EgovDefinitionCache;
+    const first=await api.open(root,ctx);
+    const defs=new Map([['用語',{term:'用語',definition:'意味',sourceEl:p}]]);
+    first.setDefinitions(defs);
+    const {signature}=await first.apply(root,'a',defs,'test',()=>false);
+    const before=definitionWrites;
+    first.setPart('a',signature,[{path:api.positions(root,[node]).get(node),text:node.data,matches:[{term:'用語',start:0,end:2}]}]);
+    for(let i=0;i<100&&before===definitionWrites;i++)await new Promise(r=>setTimeout(r,10));
+    gutter.remove();root.querySelector('div').classList.remove('lite-bookmark-number-host');
+    const second=await api.open(root,ctx);
+    const restored=second.definitions();
+    const applied=await second.apply(root,'a',restored,'test',()=>false);
+    let requests=0,reads=0;
+    chrome.runtime.sendMessage=async()=>{requests++;return {}};
+    chrome.storage.local.get=async()=>({normalResponseCacheFrequency:'always'});
+    const dummy={get innerHTML(){reads++;return ''}};
+    const disabled=await api.open(dummy,ctx);
+    return {matched:restored?.get('用語')?.sourceEl===p,count:applied.count,
+      text:p.querySelector('.test')?.textContent,skipped:disabled===null,requests,reads};
+  });
+  assert.deepEqual(result,{matched:true,count:1,text:'用語',skipped:true,requests:0,reads:0});
+});
+test('Lite keeps the same search ranges when generating and replaying definition links',async t=>{
+  const {page,load}=await open(t,true);
+  for(const cached of [false,true]){
+    await load({search:'検査対象'});
+    const state=await page.evaluate(()=>{
+      const hits=[...CSS.highlights.get('egov-lite-search')];
+      return {cached:extractions===0 && markings===0, count:hits.length,
+        preserved:hits.every((r,i)=>r===initialHits[i] && r.toString()==='検査対象')};
+    });
+    assert.deepEqual(state,{cached,count:4,preserved:true});
+  }
+});
 for(const lite of [false,true])test(`${lite?'Lite':'normal'} reload restores definition locations without extraction or searching, and failures fall back`,async t=>{
   const {page,load}=await open(t,lite);await load();
   assert.equal(await page.evaluate(()=>extractions),1);assert.ok(await page.evaluate(()=>markings)>0);

@@ -40,15 +40,18 @@ for(const kind of ['json','html'])test(`normal ${kind} cache displays in Lite wi
  },{law,text,metadata,kind});
  await page.goto(`https://offline.test/viewer.html?lawId=${law}&normalCache=${encodeURIComponent('https://laws.e-gov.go.jp/law/'+law)}`);
  await page.waitForSelector('.law-article');
- assert.equal(await page.locator('#normal-cache-fallback-notice').innerText(),'e-Gov法令検索にアクセスできなかったため、キャッシュを利用してLiteモードで表示しています');
+ assert.equal(await page.locator('#normal-cache-fallback-notice').innerText(),kind==='json'
+   ? '保存版を表示しています。全文の保存を確認できないため、条文が欠けている可能性があります。'
+   : 'e-Gov法令検索にアクセスできなかったため、キャッシュを利用してLiteモードで表示しています');
  assert.equal(await page.locator('#normal-cache-fallback-notice').isVisible(),true);
  assert.ok((await page.locator('#law-title').innerText()).startsWith(kind==='json'?'行政手続法':'民法'));
  assert.ok(await page.locator('.law-article').count()>(kind==='json'?40:1000));
  assert.equal(await page.locator('#law-content').innerText().then(x=>x.replace(/\s+/g,'').includes(kind==='json'?'行政運営における公正の確保':'私権は、公共の福祉に適合しなければならない')),true);
  assert.equal(await page.locator('#lite-redownload-button').innerText(),'e-Govで再接続');
  assert.deepEqual(requests,[]);
- assert.deepEqual(await page.evaluate(()=>offlineMessages),['egov-read-normal-offline']);
- assert.deepEqual(await page.evaluate(()=>caches.keys()),['egov-normal-responses-v1']);
+ assert.deepEqual(await page.evaluate(()=>offlineMessages),['egov-read-normal-offline','egov-normal-offline-displayed']);
+ await page.waitForFunction(async()=> (await (await caches.open('egov-law-cache-access-v1')).keys()).length===2);
+ assert.deepEqual(await page.evaluate(()=>caches.keys()),['egov-normal-responses-v1','egov-law-cache-access-v1']);
  assert.deepEqual(errors,[]);
  await page.screenshot({path:path.join(root,`tmp/normal-cache-fallback-${kind}.png`)});
 });

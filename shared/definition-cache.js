@@ -1,22 +1,41 @@
 // Cache DOM-independent definitions and text offsets, never live nodes or HTML.
 (() => {
-  const VERSION = '1'; // Bump when extraction/marking semantics change.
+  const VERSION = '2'; // Paths omit extension-owned bookmark buttons.
   const digest = text => globalThis.EgovShared.lawCacheDigest(text);
+  function markupOf(root) {
+    // Keep the native serializer for large laws. Ignore only our empty buttons
+    // and the corresponding decoration, never the article number itself.
+    return root.innerHTML
+      .replace(/<button type="button" class="(?:egov-ext|lite)-bookmark-gutter(?: is-bookmarked)?" data-bookmark-target-key="[^"]*"(?: [\w-]+="[^"]*")*><\/button>/g, '')
+      .replace(/ class="([^"]*?)(?: )?(?:egov-ext|lite)-bookmark-number-host"/g, (_, names) => names ? ' class="' + names + '"' : '')
+      .replace(/<span class="egov-ext-reference-number">([^<]*)<\/span>/g, '$1');
+  }
+  function isGutter(node) {
+    return node.localName === 'button' && node.hasAttribute('data-bookmark-target-key') &&
+      (node.classList.contains('egov-ext-bookmark-gutter') || node.classList.contains('lite-bookmark-gutter'));
+  }
   function locate(root, path) {
     if (!Array.isArray(path)) return null;
     let node = path[0] ? root.ownerDocument.getElementById(path[0]) : root;
     if (!node || !root.contains(node)) return null;
     for (const index of path.slice(1)) {
       if (!Number.isInteger(index) || index < 0) return null;
-      node = node.childNodes[index];
-      if (!node) return null;
+      let child = node.firstChild;
+      let offset = 0;
+      while (child && (isGutter(child) || offset++ < index)) child = child.nextSibling;
+      if (!child) return null;
+      node = child;
     }
     return node;
   }
   function pathTo(root, node) {
     const indices = [];
     while (node && node !== root && !(node instanceof Element && node.id)) {
-      indices.push(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+      let index = 0;
+      for (let prev = node.previousSibling; prev; prev = prev.previousSibling) {
+        if (!isGutter(prev)) index++;
+      }
+      indices.push(index);
       node = node.parentNode;
     }
     return [node === root ? '' : node?.id, ...indices.reverse()];
@@ -47,7 +66,7 @@
     }
     return result;
   }
-  function replay(root, plan, definitions, className, skip) {
+  function replay(root, plan, definitions, className, skip, replaceText) {
     if (!Array.isArray(plan)) return null;
     const resolved = [];
     const seen = new Set();
@@ -80,12 +99,20 @@
         fragment.append(span); end = match.end;
       }
       if (end < row.text.length) fragment.append(document.createTextNode(row.text.slice(end)));
-      node.parentNode.replaceChild(fragment, node);
+      if (replaceText) replaceText(node, fragment);
+      else node.parentNode.replaceChild(fragment, node);
     }
     return count;
   }
   async function open(root, rawContext, isCurrent = () => true) {
-    const markup = root.innerHTML;
+    if (!rawContext) return null;
+    if (rawContext.mode !== 'local') {
+      const shared = globalThis.EgovShared;
+      const key = shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY;
+      const settings = await chrome.storage.local.get(key);
+      if (!shared.canCacheLawReferences(settings[key], rawContext.downloadedAt) || !isCurrent()) return null;
+    }
+    const markup = markupOf(root);
     let signature = await digest(markup);
     const context = rawContext ? Object.fromEntries(['mode', 'lawId', 'view', 'downloadedAt', 'normalRevision', 'revisionId']
       .map(key => [key, rawContext[key]])) : null;
@@ -97,32 +124,39 @@
         if (reply?.ok && reply.value?.signature === signature) record = reply.value;
       } catch (_) {}
     }
-    if (root.innerHTML !== markup) { signature = await digest(root.innerHTML); record = null; }
+    const current = markupOf(root);
+    if (current !== markup) { signature = await digest(current); record = null; }
     record ||= {signature, definitions:null, parts:{}};
-    let timer;
+    let timer, full = false, pending = Object.create(null);
     const save = () => {
       if (!context || !isCurrent()) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (isCurrent()) {
-          try { chrome.runtime.sendMessage({type:'egov-definition-cache', action:'put', context, record}).catch(() => {}); } catch (_) {}
+          const payload = full ? record : {signature, parts:pending};
+          pending = Object.create(null);
+          full = false;
+          try {
+            chrome.runtime.sendMessage({type:'egov-definition-cache', action:'put', context, record:payload})
+              .then(reply => { if (!reply?.value) full = true; }, () => { full = true; });
+          } catch (_) { full = true; }
         }
       }, 150);
     };
     return {
       definitions() { try { return restore(root, record.definitions); } catch (_) { return null; } },
-      setDefinitions(definitions) { record.definitions = serialize(root, definitions); save(); },
-      async apply(part, key, definitions, className, skip) {
-        const partSignature = part === root ? signature : await digest(part.innerHTML);
+      setDefinitions(definitions) { record.definitions = serialize(root, definitions); full = true; save(); },
+      async apply(part, key, definitions, className, skip, replaceText) {
+        const partSignature = part === root ? signature : await digest(markupOf(part));
         if (!isCurrent()) return {count:null, signature:partSignature};
         const saved = Object.hasOwn(record.parts || {}, key) ? record.parts[key] : null;
         let count = null;
-        try { if (saved?.signature === partSignature) count = replay(part, saved.plan, definitions, className, skip); } catch (_) {}
+        try { if (saved?.signature === partSignature) count = replay(part, saved.plan, definitions, className, skip, replaceText); } catch (_) {}
         return {count, signature:partSignature};
       },
       setPart(key, partSignature, plan) {
         if (!record.parts || typeof record.parts !== 'object') record.parts = {};
-        record.parts[key] = {signature:partSignature, plan}; save();
+        record.parts[key] = pending[key] = {signature:partSignature, plan}; save();
       },
     };
   }

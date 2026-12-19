@@ -16,6 +16,7 @@
   let uiFrame = 0;
   let checkTimer = 0, checkGeneration = 0, checkedKey = '';
   let revisionLaw = '', revisionHistory = [], displayedRevision = '', badgeFrame = 0;
+  let historyReceivedAt = 0;
   let referenceBody = null;
   let referencePreparing = false;
   const referenceTocs = new Map();
@@ -24,12 +25,22 @@
     url.searchParams.delete('tab');
     return url.pathname + url.search;
   };
+  // Definition markers check this several times per article. Avoid joining the entire law.
+  function hasProvisionText() {
+    const root = document.getElementById('provisionview');
+    if (!root) return false;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (/\S/.test(node.data)) return true;
+    }
+    return false;
+  }
   globalThis.EgovNormalLawContext = Object.freeze({ isPreparing() {
     return referencePreparing && referenceBody?.view === referenceView();
   }, get(id) {
     if (!referenceBody || id !== lawId() || referenceBody.lawId !== id
         || referenceBody.view !== referenceView() || document.readyState !== 'complete'
-        || !document.querySelector('#provisionview')?.textContent.trim()) return null;
+        || !hasProvisionText()) return null;
     return { ...referenceBody, ids: referenceTocs.get(referenceBody.normalRevision) };
   } });
   function readReferenceToc(request, value) {
@@ -87,7 +98,7 @@
   function scheduleRevisionBadge() {
     if (!badgeFrame) badgeFrame = requestAnimationFrame(updateRevisionBadge);
   }
-  function readRevisionHistory(request, value) {
+  function readRevisionHistory(request, value, fresh = false) {
     try {
       if (new URL(request.url).pathname !== '/internal-api/SelectLawRevisionData.json'
           || JSON.parse(request.body).law_id !== lawId()) return;
@@ -95,6 +106,7 @@
       if (!result?.success || !Array.isArray(result.Amendment_History)) return;
       revisionLaw = lawId();
       revisionHistory = result.Amendment_History;
+      historyReceivedAt = fresh ? Date.now() : 0;
       scheduleRevisionBadge();
     } catch (_) {}
   }
@@ -123,12 +135,21 @@
     const run = async () => {
       if (generation !== checkGeneration || location.pathname + location.search !== view) return;
       // Body responses precede Vue's DOM update. Wait until the law is displayed.
-      if (document.readyState !== 'complete' || !document.querySelector('#provisionview')?.textContent.trim()) {
+      if (document.readyState !== 'complete' || !hasProvisionText()) {
         if (++attempts < 40) checkTimer = setTimeout(run, 250);
         return;
       }
       button.dataset.lawUpdateState = 'checking';
       try {
+        if (revisionLaw === id && historyReceivedAt && Date.now() - historyReceivedAt < 60000) {
+          const latest = updates.latestEnforcedRevision(revisionHistory, 'normal', id,
+            new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10));
+          if (latest) {
+            updates.setButtonState(button, latest !== revision);
+            button.dataset.lawUpdateState = latest !== revision ? 'updated' : 'current';
+            return;
+          }
+        }
         const result = await chrome.runtime.sendMessage({ type: 'egov-check-law-update', mode: 'normal',
           lawId: id, displayedRevision: revision });
         if (generation !== checkGeneration || location.pathname + location.search !== view) return;
@@ -229,6 +250,10 @@
       downloadedAt: at, occasion: match ? `${match[1]}-${match[2]}-${match[3]}`
         : new Date(at + 9 * 3600000).toISOString().slice(0, 10) };
     const body = referenceBody;
+    if (referencePreparing) {
+      referencePreparing = false;
+      globalThis.EgovReferencePreparationChanged?.();
+    }
     const invalidation = fromCache === false ? chrome.runtime.sendMessage({
       type: 'egov-invalidate-law-references', context: body,
     }).catch(() => null) : Promise.resolve();
@@ -242,7 +267,8 @@
         return;
       }
       await invalidation;
-      if (referenceBody !== body) return;
+      if (!await globalThis.EgovShared.shouldPrefetchLawReferences(context)) return;
+      if (referenceBody !== body || body.view !== referenceView()) return;
       referencePreparing = true;
       globalThis.EgovReferencePreparationChanged?.();
       const finish = globalThis.EgovReferenceNotice?.() || (() => {});
@@ -309,7 +335,7 @@
     if (data.direction !== 'request' || typeof data.id !== 'string' || data.id.length > 100
         || !['get', 'put'].includes(data.action)) return;
     if (data.action === 'put') {
-      readRevisionHistory(data.request, data.value);
+      readRevisionHistory(data.request, data.value, true);
       readReferenceToc(data.request, data.value);
     }
     chrome.runtime.sendMessage({ type: 'egov-normal-response-cache', page,

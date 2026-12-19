@@ -10,26 +10,34 @@ let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function open(t, mode = '', extra = {}, target = 'popup') {
+async function open(t, mode = '', extra = {}, target = 'popup', delayStartup = false) {
   const page = await browser.newPage();
   t.after(() => page.close());
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.addInitScript(({ mode, favorite, extra }) => {
+  await page.addInitScript(({ mode, favorite, extra, delayStartup }) => {
     window.data = { favorites: [favorite], openedLawHistory: [favorite], ...extra };
     window.opened = [];
     window.requests = [];
     window.messages = [];
     window.close = () => {};
     const listeners = [];
+    window.startupReads = [];
+    const localReady = delayStartup && new Promise(resolve => { window.releaseLocal = resolve; });
+    const modeReady = delayStartup && new Promise(resolve => { window.releaseMode = resolve; });
     window.chrome = {
       storage: {
         local: {
           get: async keys => {
             if (keys == null) return data;
             const requested = Array.isArray(keys) ? keys : [keys];
-            return Object.fromEntries(requested.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
+            const snapshot = Object.fromEntries(requested.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
+            if (delayStartup) {
+              startupReads.push(['local', document.readyState, document.activeElement.id, requested]);
+              await localReady;
+            }
+            return snapshot;
           },
           set: async items => {
             if (window.failWrites) throw new Error('保存に失敗');
@@ -38,7 +46,16 @@ async function open(t, mode = '', extra = {}, target = 'popup') {
             for (const listener of listeners) listener(changes, 'local');
           },
         },
-        session: { get: async () => ({ requestedPopupMode: mode }), remove: async () => {} },
+        session: {
+          get: async () => {
+            if (delayStartup) {
+              startupReads.push(['session', document.readyState, document.activeElement.id]);
+              await modeReady;
+            }
+            return { requestedPopupMode: mode };
+          },
+          remove: async key => { window.removedKey = key; },
+        },
         onChanged: { addListener: listener => listeners.push(listener) },
       },
       runtime: { getURL: file => `https://extension.test/${file}`, sendMessage: async message => { messages.push(message); return {}; }, openOptionsPage: async () => {} },
@@ -48,7 +65,7 @@ async function open(t, mode = '', extra = {}, target = 'popup') {
       requests.push(url);
       return new Response(JSON.stringify({ laws: [] }));
     };
-  }, { mode, favorite, extra });
+  }, { mode, favorite, extra, delayStartup });
   await page.route('https://extension.test/**', route => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname.startsWith('/law/')) {
@@ -64,9 +81,76 @@ async function open(t, mode = '', extra = {}, target = 'popup') {
   });
   const url = target === 'normal' ? `law/${lawId}` : target === 'lite' ? `viewer.html?lawId=${lawId}` : 'popup.html';
   await page.goto(`https://extension.test/${url}`);
-  if (mode) await page.waitForFunction(() => document.getElementById('historyPanel').style.display === 'flex');
+  if (mode && !delayStartup) await page.waitForFunction(() => document.getElementById('historyPanel').style.display === 'flex');
   return page;
 }
+
+test('normal C shortcut preserves branches, isolated item titles and excluded text', async t => {
+  const page = await open(t, '', {}, 'normal');
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<div id="provisionview">' +
+      '<a>第十二条の二の三第二項第一号</a><b class="itemtitle"> 一 </b>' +
+      '<b class="itemtitle"><span>二十一</span></b><i>一</i><i>①</i>' +
+      '<span class="egov-ext-overlay">第一条</span><em>本文</em></div>');
+  });
+  const root = page.locator('#provisionview');
+  const before = await root.textContent();
+  await page.keyboard.press('c');
+  assert.equal(await root.textContent(), '第１２条の２の３第２項第１号 ① (２１)一①第一条本文');
+  await root.locator('em').evaluate(el => { el.innerHTML = '第5条の２<span class="itemtitle">(22)</span>'; });
+  await page.keyboard.press('c');
+  assert.equal(await root.textContent(), before.replace('本文', '第五条の二二十二'));
+});
+
+test('popup starts both reads after focusing the search field and honors changes during startup', async t => {
+  const page = await open(t, 'law', {}, 'popup', true);
+  const reads = await page.evaluate(() => startupReads);
+  assert.deepEqual(reads.map(r => r.slice(0, 3)), [
+    ['local', 'interactive', 'searchInput'],
+    ['session', 'interactive', 'searchInput'],
+  ]);
+  assert.equal(reads[0][3].filter(key => key === 'liteModeDefault').length, 1);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'searchInput');
+  await page.locator('#searchInput').fill('new');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await page.evaluate(() => opened), []);
+  await page.evaluate(async () => {
+    await chrome.storage.local.set({ liteModeDefault: true, favorites: [{ ...data.favorites[0], shortcut: 'NEW' }] });
+    releaseLocal();
+  });
+  await page.waitForFunction(() => opened.length === 1);
+  assert.match(await page.evaluate(() => opened[0].url), /viewer\.html\?lawId=129AC0000000089/);
+  await page.evaluate(() => releaseMode());
+  assert.equal(await page.evaluate(() => removedKey), 'requestedPopupMode');
+  assert.match(await page.locator('#modeCurrentLabel').innerText(), /お気に入り/);
+  assert.equal(await page.evaluate(() => opened.length), 1);
+});
+
+test('a manual switch before loading wins over the initial mode and fills the selected list', async t => {
+  const page = await open(t, 'favorites', {}, 'popup', true);
+  await page.keyboard.press('ArrowLeft');
+  await page.evaluate(() => { releaseMode(); releaseLocal(); });
+  assert.match(await page.locator('#modeCurrentLabel').innerText(), /法令履歴/);
+  assert.match(await page.locator('#historyList').innerText(), /民法/);
+});
+
+test('late startup mode leaves a pending Japanese search intact', async t => {
+  const page = await open(t, 'favorites', {}, 'popup', true);
+  await page.locator('#searchInput').fill('民法');
+  await page.evaluate(() => { releaseLocal(); releaseMode(); });
+  await page.waitForFunction(() => requests.length === 1);
+  assert.equal(await page.locator('#historyPanel').isVisible(), false);
+  assert.equal(await page.locator('#searchInput').inputValue(), '民法');
+});
+
+test('search field and query history use the same decorative SVG', async t => {
+  const page = await open(t, '', { queryHistory: ['民法', '会社法'] });
+  const icons = await page.locator('.search-icon svg, .result-item .hist-icon svg').evaluateAll(
+    nodes => nodes.map(node => node.outerHTML));
+  assert.equal(icons.length, 3);
+  assert.equal(new Set(icons).size, 1);
+  assert.match(icons[0], /aria-hidden="true"/);
+});
 
 for (const mode of ['', 'law', 'favorites']) {
   test(`launch code works with mixed case in ${mode || 'search'} mode without searching`, async t => {

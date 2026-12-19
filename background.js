@@ -837,7 +837,7 @@ async function fetchLiteLawXml(target, asOf = '') {
   return xmlText;
 }
 
-async function loadAndCacheLiteLaw(lawId, revisionId = '', force = false) {
+async function loadLiteLaw(lawId, revisionId = '', force = false, prefetched = null) {
   const promiseKey = `${lawId}:${revisionId || 'current'}:${force}`;
   if (liteLawLoadPromises.has(promiseKey)) return liteLawLoadPromises.get(promiseKey);
 
@@ -846,7 +846,7 @@ async function loadAndCacheLiteLaw(lawId, revisionId = '', force = false) {
     if (force) await liteLawLoadPromises.get(`${lawId}:${revisionId || 'current'}:false`)?.catch(() => {});
     const initialTarget = revisionId || lawId;
     if (!force) {
-      const cached = await readCachedLiteLaw(initialTarget);
+      const cached = await readCachedLiteLaw(initialTarget, globalThis.caches, { prefetched });
       if (cached) return { ...cached, cacheTarget: initialTarget, fromCache: true };
     }
 
@@ -868,15 +868,92 @@ async function loadAndCacheLiteLaw(lawId, revisionId = '', force = false) {
 
     const cacheTarget = initialTarget;
     const downloadedAt = result.downloadedAt || Date.now();
-    await cacheLiteLawXml(cacheTarget, xmlText, globalThis.caches,
-      { downloadedAt, currentRevisionId, revisions }).catch(() => {});
-    return { cacheTarget, currentRevisionId, revisions, xmlText, downloadedAt, fromCache: false };
+    // The viewer must validate and render before acknowledging this response.
+    return { cacheTarget, currentRevisionId, revisions, xmlText, downloadedAt,
+      fromCache: false, needsSave: true, freshHistory: revisions.length > 0 };
   })().finally(() => {
     liteLawLoadPromises.delete(promiseKey);
   });
 
   liteLawLoadPromises.set(promiseKey, loadPromise);
   return loadPromise;
+}
+
+// Bridge the short navigation from a normal page to its Lite viewer without
+// persisting unverified XML. In-flight requests are shared by loadLiteLaw.
+const litePrefetches = new Map();
+function requestLiteLaw(message) {
+  const { lawId, revisionId = '', force = false } = message;
+  const key = lawId + ':' + revisionId;
+  const prefetched = litePrefetches.get(key);
+  const prefetch = message.type === 'egov-prefetch-lite-law';
+  if (!prefetch || force) litePrefetches.delete(key);
+  if (!force && prefetched) {
+    if (prefetch) return prefetched;
+    // A saved response may have expired, been replaced, or been disabled
+    // during navigation. Recheck under the cache lock before handing it off.
+    return prefetched.then(result => result.fromCache
+      ? loadLiteLaw(lawId, revisionId, false, result) : result);
+  }
+  const task = loadLiteLaw(lawId, revisionId, force);
+  if (prefetch) {
+    if (litePrefetches.size >= 4) litePrefetches.delete(litePrefetches.keys().next().value);
+    litePrefetches.set(key, task);
+    const release = () => {
+      if (litePrefetches.get(key) === task) litePrefetches.delete(key);
+    };
+    task.then(() => setTimeout(release, 5000), () => setTimeout(release, 1000));
+  }
+  return task;
+}
+
+// Keep the original response briefly, so a verified viewer can commit it using
+// the worker's shared index without sending megabytes of XML back over IPC.
+const pendingLiteSaves = new Map();
+const LITE_SAVE_TTL = 15000;
+const LITE_SAVE_MAX_CHARS = 8 * 1024 * 1024;
+
+function liteViewerOwner(sender) {
+  if (sender.id !== chrome.runtime.id || !sender.documentId || !Number.isInteger(sender.tab?.id)
+      || !sender.url?.startsWith(chrome.runtime.getURL('viewer.html') + '?')) return null;
+  const params = new URL(sender.url).searchParams;
+  if (params.has('localRule') || params.has('normalCache')) return null;
+  return { tab: sender.tab.id, document: sender.documentId, law: params.get('lawId'), revision: params.get('revisionId') || '' };
+}
+
+function stageLiteSave(result, sender) {
+  if (!result.needsSave || result.fromCache) return;
+  const owner = liteViewerOwner(sender);
+  if (!owner?.law || (owner.revision || owner.law) !== result.cacheTarget) return;
+  const chars = result.xmlText.length + JSON.stringify(result.revisions || []).length;
+  if (chars > LITE_SAVE_MAX_CHARS) return;
+  let total = chars;
+  for (const item of pendingLiteSaves.values()) total += item.chars;
+  while (pendingLiteSaves.size >= 4 || total > LITE_SAVE_MAX_CHARS) {
+    const oldest = pendingLiteSaves.keys().next().value;
+    total -= pendingLiteSaves.get(oldest).chars;
+    pendingLiteSaves.delete(oldest);
+  }
+  const token = crypto.randomUUID();
+  pendingLiteSaves.set(token, { owner, result, chars, expires: Date.now() + LITE_SAVE_TTL });
+  setTimeout(() => pendingLiteSaves.delete(token), LITE_SAVE_TTL).unref?.();
+  return token;
+}
+
+async function commitLiteSave(token, sender) {
+  const owner = liteViewerOwner(sender);
+  if (!owner) return { ok: false };
+  const pending = pendingLiteSaves.get(token);
+  if (!pending) return { retryLocally: true };
+  const { owner: original, result } = pending;
+  if (original.tab !== owner.tab || original.document !== owner.document ||
+      original.law !== owner.law || original.revision !== owner.revision) return { ok: false };
+  pendingLiteSaves.delete(token);
+  if (pending.expires <= Date.now()) return { retryLocally: true };
+  const { cacheTarget, xmlText, downloadedAt, currentRevisionId, revisions } = result;
+  await cacheLiteLawXml(cacheTarget, xmlText, globalThis.caches,
+    { downloadedAt, currentRevisionId: owner.revision || currentRevisionId, revisions });
+  return { ok: true };
 }
 
 async function clearReferencesCache() {
@@ -1084,9 +1161,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, error: error?.message || String(error || '') }));
     return true;
   }
+  if (message?.type === 'egov-commit-lite-law') {
+    commitLiteSave(message.token, _sender).then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
   if ((message?.type === 'egov-prefetch-lite-law' || message?.type === 'egov-load-lite-law') && message.lawId) {
-    loadAndCacheLiteLaw(message.lawId, message.revisionId || '', message.force === true)
-      .then((result) => sendResponse(message.type === 'egov-prefetch-lite-law' ? { ok: true } : { ok: true, ...result }))
+    requestLiteLaw(message)
+      .then((result) => sendResponse(message.type === 'egov-prefetch-lite-law' ? { ok: true } :
+        { ok: true, ...result, saveToken: stageLiteSave(result, _sender) }))
       .catch((error) => sendResponse({ ok: false, error: error?.message || String(error || '') }));
     return true;
   }

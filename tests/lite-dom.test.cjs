@@ -14,7 +14,12 @@ after(async () => { await browser?.close(); });
 
 const hooks = `
   globalThis.liteTest = {
+    findInPage, clearSearchMarks,
+    positionItems: () => getAllProvisionItems(),
+    copyIndex: items => provisionIndexAtY(items, 120),
+    bookmarkItem: items => getLiteBookmarkAtViewport(items),
     loadLaw, renderLawXml, clearLiteDefinitionTooltips, applyLiteDefinitionTooltips,
+    syncLawHeadingStickyOffsets: () => syncLawHeadingStickyOffsets(),
     markDefinedTerms(article, term) {
       return markDefinedTermsInArticle(article, createLiteDefinitionMatcher(new Map([[term, { term }]])));
     },
@@ -112,6 +117,64 @@ function fixture(count = 60, term = '検査対象') {
     n === 0 ? `この規則において「${term}」とは、検査を受ける物をいう。` : `${term}は前条及び前二条による。`)).join('')}</MainProvision><SupplProvision>${article(1, '附則本文')}${article(2, '前条による')}</SupplProvision><SupplProvision>${article(1, '別の附則')}${article(2, '前条による')}</SupplProvision></LawBody></Law>`;
 }
 
+test('Lite copy and bookmark target the same elements without laying out distant paragraphs', async t => {
+  const page = await openViewer(t);
+  await page.evaluate(xml => liteTest.renderLawXml(xml), fixture(100));
+  const checks = await page.evaluate(async () => {
+    const copy = liteTest.positionItems(), bookmarks = liteTest.getLiteBookmarkProvisionItems();
+    const results = [];
+    for (const fraction of [0, .4, .85, 1]) {
+      scrollTo(0, (document.documentElement.scrollHeight - innerHeight) * fraction);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      for (const items of [copy, bookmarks]) {
+        let calls = 0;
+        const rect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () { calls++; return rect.call(this); };
+        let actual;
+        try {
+          actual = items === copy ? items[liteTest.copyIndex(items)] : liteTest.bookmarkItem(items);
+        } finally { Element.prototype.getBoundingClientRect = rect; }
+        const y = items === copy ? 120 : innerHeight * .25 + 1;
+        let expected = items[0];
+        for (const item of items) {
+          if (item.el.getBoundingClientRect().top <= y) expected = item;
+          else if (items === bookmarks) break;
+        }
+        results.push([actual.id, expected.id, calls]);
+      }
+    }
+    return results;
+  });
+  for (const [id, expected, calls] of checks) {
+    assert.equal(id, expected);
+    assert.ok(calls < 25, String(calls));
+  }
+});
+
+test('Lite sticky offsets follow direct ancestor headings across resizes, supplements and compare mode', async t => {
+  const page = await openViewer(t);
+  const result = await page.evaluate(() => {
+    liteTest.renderLawXml('<Law><LawBody><MainProvision><Part><PartTitle>編</PartTitle><Chapter><ChapterTitle>章</ChapterTitle>' +
+      '<Section><SectionTitle>節</SectionTitle></Section></Chapter></Part></MainProvision>' +
+      '<SupplProvision><SupplProvisionLabel>附則</SupplProvisionLabel><Chapter><ChapterTitle>附則の章</ChapterTitle></Chapter></SupplProvision></LawBody></Law>');
+    const headings = [...document.querySelectorAll('.law-sticky-heading')];
+    const top = h => parseFloat(h.style.getPropertyValue('--law-heading-sticky-top'));
+    const check = () => {
+      liteTest.syncLawHeadingStickyOffsets();
+      const header = document.body.dataset.compareMode === 'on' ? 0 : document.querySelector('.viewer-header').getBoundingClientRect().height;
+      const [part, chapter, , supplement] = headings.map(h => h.getBoundingClientRect().height);
+      return { actual: headings.map(top), expected: [header, header+part, header+part+chapter, header, header+supplement] };
+    };
+    const first = check();
+    headings[0].style.height = '103px';
+    const resized = check();
+    document.body.dataset.compareMode = 'on';
+    return [first, resized, check()];
+  });
+  for (const {actual, expected} of result) assert.deepEqual(actual, expected);
+  assert.notEqual(result[0].actual[1], result[1].actual[1]);
+});
+
 test('Lite article jump accepts a full-width provision with one IME confirmation', async t => {
   const page = await openViewer(t);
   await page.evaluate(() => liteTest.renderLawXml(`<Law><LawBody><LawTitle>試験</LawTitle><MainProvision>
@@ -175,6 +238,161 @@ test('Lite search keeps both hits when definition links are added after the firs
   assert.deepEqual(await currentHit(), { text: '会計帳簿', item: '二', visible: true });
   await input.press('Shift+Enter');
   assert.deepEqual(await currentHit(), { text: '会計帳簿', item: '一', visible: true });
+});
+
+test('Lite preserves search ranges across link boundaries and rebuilds after unrelated replacement', async t => {
+  const page = await openViewer(t);
+  const result = await page.evaluate(async () => {
+    const content = document.querySelector('#law-content');
+    content.innerHTML = '<article class="law-article"><p>裁判所等<span>は</span></p><p><span>裁判</span>所等は</p><p>裁判所等は裁判所等は</p></article>';
+    liteTest.findInPage('裁判所等は');
+    const marks = () => [...CSS.highlights.get('egov-lite-search')];
+    const before = marks();
+    liteTest.markDefinedTerms(content.firstChild, '裁判所等');
+    liteTest.markDefinedTerms(content.firstChild, '所等');
+    await Promise.resolve();
+    const preserved = marks().map((r, i) => r === before[i] && r.toString() === '裁判所等は' &&
+      r.startContainer !== r.endContainer && r.startContainer.nodeType === 3 && r.endContainer.nodeType === 3);
+    const first = content.querySelector('p');
+    first.replaceChildren(document.createTextNode(first.textContent));
+    await Promise.resolve();
+    return { preserved, rebuilt: marks()[0] !== before[0], hits: marks().map(r => r.toString()) };
+  });
+  assert.deepEqual(result, { preserved: Array(4).fill(true), rebuilt: true, hits: Array(4).fill('裁判所等は') });
+});
+
+test('Lite compare shows the returned law and opens its viewer in the right pane', async t => {
+  const page = await openViewer(t);
+  await page.route('**/api/2/laws?*', route => route.fulfill({
+    json: { laws: [{ law_info: { law_id: '129AC0000000089' }, current_revision_info: { law_title: '民法' } }] },
+  }));
+  await page.evaluate(xml => liteTest.renderLawXml(xml), fixture(2));
+  await page.locator('#compare-mode-button').click();
+  const result = page.locator('#right-pane .compare-result');
+  await result.waitFor({ timeout: 4000 });
+  assert.equal(await result.locator('.compare-result-name').innerText(), '民法');
+  await result.click();
+  const target = new URL(await page.locator('#right-pane iframe').getAttribute('src'));
+  assert.equal(target.searchParams.get('lawId'), '129AC0000000089');
+  assert.equal(target.searchParams.get('embedded'), '1');
+});
+
+test('Lite corrects a shifted search hit but yields to manual scrolling and closing search', async t => {
+  const page = await openViewer(t);
+  const positions = await page.evaluate(async () => {
+    document.documentElement.style.overflowAnchor = 'none';
+    const content = document.querySelector('#law-content');
+    content.innerHTML = '<p style="margin: 1800px 0">対象語</p>';
+    const target = content.firstChild;
+    const visible = [];
+    for (const action of ['correct', 'wheel', 'close']) {
+      target.style.marginTop = '1800px';
+      liteTest.findInPage('対象語');
+      target.style.marginTop = '3600px';
+      if (action === 'wheel') window.dispatchEvent(new WheelEvent('wheel'));
+      if (action === 'close') liteTest.clearSearchMarks();
+      for (let i = 0; i < 7; i++) await new Promise(requestAnimationFrame);
+      const rect = target.getBoundingClientRect();
+      visible.push(rect.top > 0 && rect.bottom < innerHeight);
+    }
+    return visible;
+  });
+  assert.deepEqual(positions, [true, false, false]);
+});
+
+test('Lite validates before saving, offers the matching saved copy and avoids duplicate requests', async t => {
+  const id = '405AC0000000088';
+  const page = await openViewer(t, false, 'lawId=' + id);
+  const requests = [];
+  page.on('request', req => { if (req.url().includes('/api/2/')) requests.push(req.url()); });
+  await page.evaluate(async ({ id, xml }) => {
+    const revision = id + '_20240101_505AC0000000001';
+    window.lawCalls = [];
+    window.reply = { ok:true, needsSave:true, freshHistory:true, xmlText:xml, currentRevisionId:revision,
+      revisions:[{law_revision_id:revision,current_revision_status:'CurrentEnforced'}], downloadedAt:Date.now() };
+    chrome.runtime.sendMessage = async message => {
+      lawCalls.push(message.type);
+      return message.type === 'egov-load-lite-law' ? reply : {ok:true};
+    };
+    await liteTest.loadLaw();
+  }, { id, xml:fixture(3) });
+  await page.waitForFunction(async id => !!await EgovShared.readCachedLiteLaw(id), id);
+  assert.equal(await page.evaluate(() => lawCalls.includes('egov-check-law-update')), false);
+  const saved = await page.evaluate(id => EgovShared.readCachedLiteLaw(id), id);
+  for (const bad of ['<html>busy</html>', '<Law><LawBody/>', '<Law><LawBody><LawTitle>空</LawTitle></LawBody></Law>']) {
+    await page.evaluate(async bad => {
+      reply = {...reply, downloadedAt:Date.now(), xmlText:bad};
+      await liteTest.loadLaw();
+    }, bad);
+    assert.match(await page.locator('#law-content').innerText(), /保存版・最新性未確認/);
+    assert.deepEqual(await page.evaluate(id => EgovShared.readCachedLiteLaw(id), id), saved);
+  }
+  await page.evaluate(async id => {
+    const cache = await caches.open('egov-lite-law-xml-v4');
+    const key = EgovShared.getLiteLawDataUrl(id);
+    const r = await cache.match(key), headers = new Headers(r.headers);
+    headers.set('x-saved', Date.now() - 90000000);
+    await cache.put(key, new Response(await r.arrayBuffer(), {headers}));
+    reply = {ok:false,error:'offline'};
+    lawCalls = [];
+    await liteTest.loadLaw();
+  }, id);
+  await page.getByRole('button',{name:'保存版を開く'}).click();
+  assert.ok(await page.locator('.law-article').count() > 0);
+  assert.match(await page.locator('#lite-cache-date').innerText(), /保存版・最新性未確認/);
+  assert.equal(await page.evaluate(id => EgovShared.readCachedLiteLaw(id), id), null);
+  assert.deepEqual(await page.evaluate(() => lawCalls.filter(t => /load-lite|check-law/.test(t))), ['egov-load-lite-law']);
+  await page.evaluate(async () => {
+    await chrome.storage.local.set({normalResponseCacheFrequency:'always'});
+    await liteTest.loadLaw();
+  });
+  assert.equal(await page.getByRole('button',{name:'保存版を開く'}).count(), 0);
+  assert.deepEqual(requests, []);
+});
+
+test('viewer sends only the token after render and saves locally after worker restart', async t => {
+  const id='405AC0000000088';
+  const page=await openViewer(t,false,'lawId='+id);
+  const commits=await page.evaluate(async xml=>{
+    const commits=[];
+    let rendered=false;
+    chrome.runtime.sendMessage=async msg=>{
+      if(msg.type==='egov-load-lite-law')return {ok:true,xmlText:rendered?xml:'<html/>',
+        needsSave:true,saveToken:'one',downloadedAt:Date.now(),revisions:[]};
+      if(msg.type==='egov-commit-lite-law'){
+        commits.push([msg,document.querySelectorAll('.law-article').length]);
+        return {retryLocally:true};
+      }
+      return {};
+    };
+    await liteTest.loadLaw();
+    rendered=true;
+    await liteTest.loadLaw();
+    return commits;
+  },fixture(3));
+  // The fixture includes four supplementary articles.
+  assert.deepEqual(commits,[[{type:'egov-commit-lite-law',token:'one'},7]]);
+  await page.waitForFunction(async id=>!!await EgovShared.readCachedLiteLaw(id),id);
+});
+
+test('Lite retries an unreadable legacy cache once and commits only a verified replacement', async t => {
+  const id = '405AC0000000088';
+  const page = await openViewer(t, false, 'lawId=' + id);
+  const forces = await page.evaluate(async ({id,xml}) => {
+    await EgovShared.cacheLiteLawXml(id, '<html>busy</html>');
+    const calls = [];
+    chrome.runtime.sendMessage = async msg => {
+      if (msg.type !== 'egov-load-lite-law') return {ok:true};
+      calls.push(msg.force);
+      if (!msg.force) return {ok:true, fromCache:true, ...await EgovShared.readCachedLiteLaw(id)};
+      return {ok:true, needsSave:true, xmlText:xml, downloadedAt:Date.now()};
+    };
+    await liteTest.loadLaw();
+    return calls;
+  }, {id,xml:fixture(3)});
+  assert.deepEqual(forces, [false,true]);
+  await page.waitForFunction(async id => (await EgovShared.readCachedLiteLaw(id))?.xmlText.startsWith('<Law>'), id);
+  assert.ok(await page.locator('.law-article').count() > 0);
 });
 
 test('Lite update warning compares displayed XML revision after rendering and clears on a new load', async t => {

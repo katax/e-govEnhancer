@@ -58,13 +58,45 @@ function setup() {
     value: { text: JSON.stringify({ result: { success: true, data: 'x'.repeat(400000) } }), contentType: 'application/json' } };
   const sender = { id: 'extension', tab: { id: 1 }, frameId: 0, url: `https://laws.e-gov.go.jp/law/${LAW}` };
   return { shared, stores, caches, context,
-    load: (revision = '', force = false) => context.loadAndCacheLiteLaw(LAW, revision, force),
+    // Model the viewer's commit after it has accepted and rendered the fixture.
+    load: async (revision = '', force = false) => {
+      const result = await context.loadLiteLaw(LAW, revision, force);
+      if (result.needsSave) {
+        const { downloadedAt, currentRevisionId, revisions } = result;
+        await shared.cacheLiteLawXml(revision || LAW, result.xmlText, caches,
+          { downloadedAt, currentRevisionId, revisions }).catch(() => {});
+      }
+      return result;
+    },
     normal: changes => new Promise(resolve => listener({ ...normalMessage, ...changes }, sender, resolve)),
     advance: ms => { now += ms; }, network: () => network, now: () => now,
     frequency: value => { frequency = value; }, capacity: value => { capacity = value; },
     fail: () => { fail = true; }, broken: () => { broken = true; },
   };
 }
+
+test('a prefetched hit respects always, replacement, expiry and deletion before navigation', async () => {
+  for (const change of ['always','replace','expire','delete','unchanged']) {
+    const s = setup();
+    await s.load();
+    const send = type => s.context.requestLiteLaw({ type, lawId: LAW });
+    const first = await send('egov-prefetch-lite-law');
+    assert.equal(first.fromCache,true);
+    s.advance(50);
+    if (change === 'always') s.frequency('always');
+    if (change === 'replace') await s.shared.cacheLiteLawXml(LAW, 'new',s.caches,{downloadedAt:s.now()});
+    if (change === 'expire') s.advance(86400000);
+    if (change === 'delete') await s.caches.delete('egov-lite-law-xml-v4');
+    const result = await send('egov-load-lite-law');
+    if (change === 'replace' || change === 'unchanged') {
+      assert.equal(result.xmlText, change === 'replace' ? 'new' : first.xmlText);
+      assert.equal(s.network(),2);
+    } else {
+      assert.equal(result.fromCache,false);
+      assert.equal(s.network(),4);
+    }
+  }
+});
 
 test('Lite cache hits skip both revision history and XML downloads; download time stays fixed', async () => {
   const s = setup();
@@ -121,6 +153,23 @@ test('failed force refresh preserves the previous saved law and its date', async
   s.fail();
   await assert.rejects(s.load('', true), /offline/);
   assert.equal((await s.load()).downloadedAt, saved.downloadedAt);
+});
+
+test('late Lite saves and invalidation cannot overwrite a newer version; stale reads respect the target and always setting', async () => {
+  const s = setup();
+  const old = await s.load();
+  const saved = await s.shared.readCachedLiteLaw(LAW);
+  s.advance(200);
+  const newer = await s.load('',true);
+  await s.shared.cacheLiteLawXml(LAW, 'old', s.caches, {downloadedAt:old.downloadedAt});
+  await s.shared.discardInvalidLiteLaw(LAW,saved);
+  assert.equal((await s.shared.readCachedLiteLaw(LAW)).downloadedAt,newer.downloadedAt);
+  s.advance(86400000);
+  const fallback = target => s.shared.readCachedLiteLaw(target,s.caches,{allowExpired:true});
+  assert.equal(await fallback(LAW+'_old'),null);
+  assert.equal((await fallback(LAW)).downloadedAt,newer.downloadedAt);
+  s.frequency('always');
+  assert.equal(await fallback(LAW),null);
 });
 
 test('normal and Lite share one budget and evict the least recently accessed across modes', async () => {

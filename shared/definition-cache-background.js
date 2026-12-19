@@ -18,9 +18,7 @@
     if (context.mode === 'local') return true;
     const shared = globalThis.EgovShared;
     const stored = await chrome.storage.local.get(shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY);
-    const frequency = shared.normalizeNormalResponseCacheFrequency(stored[shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY]);
-    const days = {daily:1, weekly:7, monthly:30}[frequency];
-    return frequency !== 'always' && (!days || Date.now() - context.downloadedAt < days * 86400000);
+    return shared.canCacheLawReferences(stored[shared.NORMAL_RESPONSE_CACHE_FREQUENCY_KEY], context.downloadedAt);
   }
   function mutate(fn) {
     const task = writes.then(fn, fn);
@@ -37,12 +35,19 @@
   async function put(context, record) {
     const id = identity(context);
     if (!id || !record || typeof record.signature !== 'string' || !await persistent(context)) return false;
-    const text = JSON.stringify(record);
-    if (text.length > 8 * 1024 * 1024) return false;
     return mutate(async () => {
       if ((newest.get(id.slot) || 0) > id.at) return false;
       const cache = await caches.open(NAME), existing = await cache.match(id.slot);
       if (Number(existing?.headers.get('x-body-acquired')) > id.at) return false;
+      if (!Object.hasOwn(record, 'definitions')) {
+        // Merge only changes from the exact parser, body and markup generation.
+        if (existing?.headers.get('x-generation') !== id.generation) return false;
+        const base = await existing.json();
+        if (base.signature !== record.signature || !Array.isArray(base.definitions)) return false;
+        record = {...base, parts:{...base.parts, ...record.parts}};
+      }
+      const text = JSON.stringify(record);
+      if (text.length > 8 * 1024 * 1024) return false;
       newest.set(id.slot, id.at);
       await cache.put(id.slot, new Response(text, {headers:{'content-type':'application/json',
         'x-generation':id.generation, 'x-body-acquired':String(id.at)}}));

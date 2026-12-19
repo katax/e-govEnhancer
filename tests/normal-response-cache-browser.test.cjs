@@ -50,7 +50,7 @@ async function open(t, { bridge = true, backend = true, fixtures = null, lawId =
     }
     if (!url.pathname.startsWith('/internal-api/') && !url.pathname.endsWith('_law.html')) counts.data++;
     return route.fulfill({ contentType: url.pathname.endsWith('.html') ? 'application/gzip' : 'application/json',
-      body: url.pathname.endsWith('.html') ? '<article>law fixture</article>' : '{"result":{"success":true,"law_data":"law fixture"}}' });
+      body: url.pathname.endsWith('.html') ? '<section class="Article" id="Mp-At_1">law fixture</section>' : '{"result":{"success":true,"law_data":"law fixture"}}' });
   });
   const page = await context.newPage();
   const errors = [];
@@ -381,7 +381,9 @@ async function mountFooterGuide(page) {
   await page.addStyleTag({content:read('content.css')});
   // Reproduce native footer positioning in the small standalone fixtures.
   if(await page.locator('#native-print').count()) await page.addStyleTag({content:'footer.toolbar-main {position:fixed;bottom:0;left:0;width:100%;box-sizing:border-box;display:flex;align-items:center;padding:6px 12px;background:white;}'});
+  await page.addScriptTag({content:read('shared/egov-app.js')});
   await page.addScriptTag({content:`(() => {
+    const app = window.EgovApp;
     let extensionEnabled=true, guideTooltipPinned=false, activeDialog=null, keyboardBookmarkTargetId='';
     const injectHighlightStyles=()=>{}, isInputActive=()=>false;
     window.chrome={runtime:{sendMessage:async message=>{
@@ -582,7 +584,7 @@ for (const lawId of [law, '129AC0000000089']) {
       const second = await snapshot();
       assert.deepEqual(second, first);
       assert.equal(s.counts.data, initialRequests, JSON.stringify({counts:s.counts,errors:s.errors,messages:await s.page.evaluate(() => cacheMessages)}));
-      assert.equal(s.counts.metadata, 2); // One lightweight update check per displayed page.
+      assert.equal(s.counts.metadata, 1); // Only a revisit needs a separate update check.
       const link = s.page.locator('#toc a[href^="#"]').first();
       const target = await link.getAttribute('href');
       const before = await s.page.evaluate(() => Array.from(document.querySelectorAll('*')).reduce((sum, node) => sum + node.scrollTop, 0));
