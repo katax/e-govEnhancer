@@ -69,7 +69,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 履歴・お気に入りデータ
   let queryHistory     = [];   // 検索クエリ履歴（文字列）
-  let openedLawHistory = [];   // 開いた法令履歴（{lawId,lawName,lawNum,lawType}）
+  let openedLawHistory = [];   // 開いた法令履歴（{lawId,lawName,lawNum,lawType,mode,localRule}）
   let favorites        = [];   // お気に入り法令（{lawId,lawName,lawNum,lawType,folderId?}）
   let favFolders       = [];   // お気に入りフォルダ（{id,name}）
   const HIST_MAX = 30;
@@ -113,7 +113,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateLiteModeTitleBadge() {
     if (!liteModeTitleBadge) return;
-    liteModeTitleBadge.hidden = !shouldOpenLite(ctrlPressed);
+    const lastOpenedMode = openedLawHistory.length ? getRecordedLawMode(openedLawHistory[0]) : '';
+    const useLite = ctrlPressed && lastOpenedMode
+      ? lastOpenedMode !== 'lite'
+      : shouldOpenLite(ctrlPressed);
+    liteModeTitleBadge.hidden = !useLite;
   }
 
   function setCtrlPressed(value) {
@@ -124,6 +128,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function applyLocalChanges(changes) {
+    if (changes.openedLawHistory) {
+      openedLawHistory = Array.isArray(changes.openedLawHistory.newValue) ? changes.openedLawHistory.newValue : [];
+      updateLiteModeTitleBadge();
+      if (historyMode === 'law') {
+        histListEl.innerHTML = '';
+        renderHistList('law');
+      }
+    }
     if (changes.favorites || changes.favFolders || changes.folderCollapsed) {
       if (changes.favorites) favorites = changes.favorites.newValue || [];
       if (changes.favFolders) favFolders = changes.favFolders.newValue || [];
@@ -141,13 +153,22 @@ document.addEventListener('DOMContentLoaded', () => {
     return forceAlternate ? !liteModeDefault : liteModeDefault;
   }
 
-  function openLaw(law, { alternate = false } = {}) {
+  function getRecordedLawMode(law) {
+    if (law?.localRule || LOCAL_COURT_RULE_BY_ID.has(law?.lawId)) return 'lite';
+    if (law?.mode === 'lite' || law?.mode === 'normal') return law.mode;
+    return liteModeDefault ? 'lite' : 'normal';
+  }
+
+  function openLaw(law, { alternate = false, modeOverride = '' } = {}) {
     const { lawId, lawName, lawNum, lawType } = getLawFields(law);
     if (!lawId) return false;
-    pushOpenedLaw({ lawId, lawName, lawNum, lawType });
-    const useLite = LOCAL_COURT_RULE_BY_ID.has(lawId) || shouldOpenLite(alternate);
+    const localRule = law?.localRule || LOCAL_COURT_RULE_BY_ID.get(lawId)?.localRule || '';
+    const useLite = !!localRule || (modeOverride
+      ? (alternate ? modeOverride !== 'lite' : modeOverride === 'lite')
+      : shouldOpenLite(alternate));
     const url = useLite ? buildLiteViewerUrl(law) : buildLawUrl(lawId);
     if (!url) return false;
+    pushOpenedLaw({ lawId, lawName, lawNum, lawType, localRule, mode: useLite ? 'lite' : 'normal' });
     chrome.tabs.create({ url });
     window.close();
     return true;
@@ -873,8 +894,10 @@ document.addEventListener('DOMContentLoaded', () => {
           `<span class="hist-text">${escapeHtml(item)}</span>`;
       } else if (mode === 'law') {
         const fav = isFavorite(item.lawId);
+        const isLite = getRecordedLawMode(item) === 'lite';
         inner =
           `<span class="hist-icon">📄</span>` +
+          `<span class="hist-law-mode${isLite ? ' is-lite' : ''}">${isLite ? 'Lite' : 'e-Gov'}</span>` +
           `<span class="hist-text">${formatLawNameHtml(item.lawName)}</span>` +
           `<button class="hist-fav-btn${fav ? ' hist-fav-active' : ''}" title="${fav ? 'お気に入りから削除' : 'お気に入りに追加'}">${fav ? '★' : '☆'}</button>`;
         // ツールチップ用データ属性（法令名＋法令番号）
@@ -1512,10 +1535,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (arrayIdx < 0) return;
     const hist = getHistArray(historyMode);
     if (arrayIdx >= hist.length) return;
-    hist.splice(arrayIdx, 1);
-
-    const keyMap = { search: 'queryHistory', law: 'openedLawHistory', favorites: 'favorites' };
-    persistLocal({ [keyMap[historyMode]]: hist });
+    const [removed] = hist.splice(arrayIdx, 1);
+    if (historyMode === 'law') {
+      chrome.runtime.sendMessage({ type: 'egov-delete-law-history', law: removed }).then(response => {
+        if (!response?.ok) throw new Error();
+      }).catch(async () => {
+        const stored = await chrome.storage.local.get('openedLawHistory');
+        applyLocalChanges({ openedLawHistory: { newValue: stored.openedLawHistory } });
+        showToast('履歴を削除できませんでした');
+      });
+    } else {
+      persistLocal({ [historyMode === 'search' ? 'queryHistory' : 'favorites']: hist });
+    }
 
     if (historyMode === 'favorites') {
       renderFavoritesPanel();
@@ -1554,7 +1585,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const law = getHistArray(historyMode)[arrayIdx];
       if (!law) return;
       // お気に入り・法令履歴どちらから開いた場合も「開いた法令履歴」に追加
-      if (!openLaw(law, { alternate })) {
+      const modeOverride = historyMode === 'law' ? getRecordedLawMode(law) : '';
+      if (!openLaw(law, { alternate, modeOverride })) {
         showToast('法令を開けませんでした');
       }
     }
@@ -1756,12 +1788,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function pushOpenedLaw(law) {
-    if (!law.lawId) return;
-    const idx = openedLawHistory.findIndex(l => l.lawId === law.lawId);
-    if (idx !== -1) openedLawHistory.splice(idx, 1);
-    openedLawHistory.unshift(law);
-    if (openedLawHistory.length > HIST_MAX) openedLawHistory.length = HIST_MAX;
-    persistLocal({ openedLawHistory });
+    chrome.runtime.sendMessage({ type: 'egov-record-open-law-mode', law, promote: true })
+      .catch(() => showToast('履歴を保存できませんでした'));
   }
 
   function isFavorite(lawId) {

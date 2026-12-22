@@ -6,9 +6,9 @@
 
 ## 引用元URLと利用時の注意
 
-引用元IDは `catalog.json` にある同梱IDです。`sourceUrl` は `viewer.html?localRule=<slug>#<DOMの箇所ID>` という拡張機能内の相対URLです。Chromeの拡張機能IDを固定せず配布できます。利用時は `chrome.runtime.getURL(source.sourceUrl)` で絶対URLへ変換してください。通常ページのURLを基準に解決したり、同梱IDをe-Govの法令IDとしてAPIへ送らないようにします。
+引用元IDは `catalog.json` にある同梱IDです。`sourceUrl` は `viewer.html?localRule=<slug>#<DOMの箇所ID>` という拡張機能内の相対URLです。Chromeの拡張機能IDを固定せず配布できます。利用時は `chrome.runtime.getURL(source.sourceUrl)` で絶対URLへ変換してください。e-GovページのURLを基準に解決したり、同梱IDをe-Govの法令IDとしてAPIへ送らないようにします。
 
-通常・Lite共通のバックグラウンド処理で `index.json` の対象IDを判定し、一致する場合だけ本JSONを読み込んでAPI結果へ合流します。APIの保存キャッシュ自体は変更せず、取得済みのAPI結果にも最新版の同梱索引を合流します。
+e-Gov・Lite共通のバックグラウンド処理で `index.json` の対象IDを判定し、一致する場合だけ本JSONを読み込んでAPI結果へ合流します。APIの保存キャッシュ自体は変更せず、取得済みのAPI結果にも最新版の同梱索引を合流します。
 
 同梱引用元には青い「ローカル」タグを表示します。ポップアップ設定では同梱ビューアをページ内に埋め込み、全文を表示しつつ引用元の条文へ移動します。タブで開く設定とCtrlによる一時的な開き方の切り替えにも従います。
 

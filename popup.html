@@ -36,14 +36,18 @@
 
     <div id="searchHint" class="search-hint">
       <div class="mode-slot mode-slot-left">
-        <button id="mode0NavLeft" class="mode0-nav-btn" title="法令履歴へ">◀</button>
-        <span id="modeLeftLabel" class="mode-label mode-label-target"></span>
+        <button type="button" id="mode0NavLeft" class="mode0-nav-btn" title="法令履歴へ">
+          <span aria-hidden="true">◀</span>
+          <span id="modeLeftLabel" class="mode-label mode-label-target"></span>
+        </button>
       </div>
       <span id="modeCurrentLabel" class="search-hint-text mode-label mode-label-current"></span>
       <div class="mode-slot mode-slot-right">
-        <span id="modeRightLabel" class="mode-label mode-label-target"></span>
         <button id="favFolderBtn" class="hist-nav-btn hist-folder-btn" title="フォルダを追加" style="display:none">📁+</button>
-        <button id="mode0NavRight" class="mode0-nav-btn" title="お気に入りへ">▶</button>
+        <button type="button" id="mode0NavRight" class="mode0-nav-btn" title="お気に入りへ">
+          <span id="modeRightLabel" class="mode-label mode-label-target"></span>
+          <span aria-hidden="true">▶</span>
+        </button>
       </div>
     </div>
 

@@ -4,7 +4,7 @@
  * キーボードショートカット（入力欄フォーカス外）:
  *   0-9    : 条文ジャンプ（3.2.1 で 第3条第2項第1号 指定）
  *   h / l  : 条文ジャンプ履歴を前後に移動
- *   n / p  : 次/前の条文を画面上端に表示
+ *   n / p  : 次/前の条文に移動
  *   d / u  : 下/上へ80%スクロール
  *   Space  : 現在位置の条文ブックマークを追加/削除
  *   b      : 条文ブックマーク一覧を開く/閉じる
@@ -795,7 +795,7 @@
       const portableKey = getTextHighlightPortableKeyFromElement(el);
       [portableKey, legacyKey].forEach((key) => addAnchor(key, el));
 
-      // Lite版では第1項の要素内に各号が入るが、通常版では第1項本文と各号が
+      // Lite版では第1項の要素内に各号が入るが、e-Gov版では第1項本文と各号が
       // 兄弟要素になる。第1項キーでも条文全体を候補にして、号をまたぐ範囲を復帰する。
       const parts = parseProvisionHash(`#${el.id}`) || parseProvisionPath(el.id);
       if (parts?.paragraph === '1' && !parts.item) {
@@ -1914,7 +1914,7 @@
     if (raw.startsWith('#')) {
       const target = getHashTargetElement(raw);
       if (target instanceof Element) {
-        highlightAndScroll(target, 0.25, { showReturnButton: false });
+        highlightAndScroll(target, app.ARTICLE_SCROLL_RATIO, { showReturnButton: false });
         history.replaceState(null, '', `#${encodeURIComponent(target.id)}`);
         moved = true;
       }
@@ -2016,7 +2016,8 @@
   function closeDialog(options = {}) {
     const deferBookmarkRender = options?.deferBookmarkRender === true;
     const preserveHighlights = options?.preserveHighlights === true;
-    const closingBookmarkDialog = activeDialog?.classList.contains('egov-ext-bookmark-mode') === true;
+    const closingBookmarkDialog = activeDialog?.classList.contains('egov-ext-bookmark-mode') === true
+      && !activeDialog?.classList.contains('egov-ext-open-laws-mode');
     if (activeDialog) {
       activeDialog.dispatchEvent(new Event('egov-dialog-close'));
       activeDialog.remove();
@@ -2409,7 +2410,7 @@
     badge.classList.toggle('is-favorite', !!isFavorite);
     badge.classList.toggle('is-not-favorite', !isFavorite);
     badge.textContent = '★';
-    badge.title = `${isFavorite ? 'お気に入りに登録済み' : 'お気に入り未登録'}（Fで編集）`;
+    badge.title = `${isFavorite ? 'お気に入りに登録済み' : 'お気に入り未登録'}（Alt+Fで編集）`;
     badge.setAttribute('aria-label', isFavorite ? 'お気に入りに登録済み' : 'お気に入り未登録');
   }
 
@@ -2491,6 +2492,7 @@
       ? '法令内リンクをスクロールで移動にする（Ctrlで一時的に切り替える）'
       : '法令内リンクをポップアップで表示する（Ctrlで一時的に切り替える）';
     button.setAttribute('aria-label', button.title);
+    syncHeaderToggleMenuItems();
   }
 
   function toggleLawRefPageMode() {
@@ -2536,6 +2538,67 @@
     );
     updateLawRefModeButton();
     updateGuideButtonState();
+  }
+
+  const FOOTER_TOGGLE_MENU_ITEMS = [
+    { id: 'egov-ext-paren-button', label: 'かっこ表示抑制', shortcut: 'g / Shift+G' },
+    { id: 'egov-ext-external-references-button', label: '逆リンク', shortcut: 'e' },
+    { id: 'egov-ext-definition-button', label: '定義参照', shortcut: 'Alt+D' },
+    { id: 'egov-ext-highlight-list-button', label: 'メモ', shortcut: 'Alt+M' },
+    { id: 'egov-ext-shortcuts-toggle', label: 'ショートカット', shortcut: 'Alt+P' },
+    { id: 'egov-ext-wide-button', label: 'ワイド', shortcut: 'w' },
+    { id: 'egov-ext-law-ref-mode-button', label: 'リンクの開き方', shortcut: '' },
+  ];
+
+  function syncHeaderToggleMenuItems() {
+    const group = document.querySelector('.egov-footer-menu-settings');
+    if (!group || group.parentElement.hidden) return;
+    app.syncReadingModeMenuItem(group);
+    for (const config of FOOTER_TOGGLE_MENU_ITEMS) {
+      const source = document.getElementById(config.id);
+      const item = group.querySelector(`[data-toggle-target="${config.id}"]`);
+      if (!item) continue;
+      item.hidden = !source;
+      if (!source) continue;
+      const active = config.id === 'egov-ext-paren-button'
+        ? parenthesesMuteMode !== 'off'
+        : source.getAttribute('aria-pressed') === 'true';
+      const action = config.id === 'egov-ext-law-ref-mode-button'
+        ? (isLawRefScrollMode() ? 'リンクの開き方をポップアップにする' : 'ページ内リンクをスクロール移動にする')
+        : `${config.label}を${active ? '無効' : '有効'}にする`;
+      const label = `${action}${config.shortcut ? `（${config.shortcut}）` : ''}`;
+      if (item.textContent !== label) {
+        item.textContent = label;
+        item.title = label;
+      }
+      if (item.disabled !== source.disabled) item.disabled = source.disabled;
+    }
+  }
+
+  function ensureHeaderToggleMenuItems() {
+    const panel = document.querySelector('.egov-footer-menu-panel');
+    if (!panel) return;
+    let group = panel.querySelector('.egov-footer-menu-settings');
+    if (!group) {
+      group = document.createElement('div');
+      group.className = 'egov-footer-menu-settings';
+      panel.addEventListener('egov-menu-open', syncHeaderToggleMenuItems);
+      for (const config of FOOTER_TOGGLE_MENU_ITEMS) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.dataset.toggleTarget = config.id;
+        item.addEventListener('click', () => {
+          if (config.id === 'egov-ext-paren-button' && parenthesesMuteMode === 'flat') {
+            toggleParenthesesMute('flat');
+          } else {
+            document.getElementById(config.id)?.click();
+          }
+        });
+        group.append(item);
+      }
+      panel.prepend(group);
+    }
+    syncHeaderToggleMenuItems();
   }
 
   function setTextHighlightFeatureEnabled(enabled, { notify = true } = {}) {
@@ -2630,9 +2693,9 @@
       button.id = 'egov-ext-lightweight-viewer-button';
       button.type = 'button';
       button.className = 'egov-ext-footer-lite-button';
-      button.textContent = 'Lite';
-      button.title = 'Liteモードで開く（ALT+L）';
-      button.setAttribute('aria-label', 'Liteモードで開く');
+      button.textContent = 'Liteモードで開きなおす';
+      button.title = 'Liteモードで開きなおす（ALT+L）';
+      button.setAttribute('aria-label', 'Liteモードで開きなおす');
       button.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -2641,7 +2704,7 @@
       });
     }
 
-    const anchor = document.getElementById('egov-ext-footer-manual-button') || document.getElementById('egov-ext-guide');
+    const anchor = host.querySelector('.egov-footer-menu-manual-separator') || document.getElementById('egov-ext-footer-manual-button') || document.getElementById('egov-ext-guide');
     if (anchor?.parentElement === host) anchor.insertAdjacentElement('beforebegin', button);
     else host.appendChild(button);
     return button;
@@ -3766,8 +3829,8 @@
   }
 
   // APIレスポンスから法令フィールドを取り出す
-  // ページ上部25%の位置に要素をスクロール表示する
-  function scrollToElementAtRatio(el, ratio = 0.25) {
+  // 要素を画面内の指定位置にスクロール表示する
+  function scrollToElementAtRatio(el, ratio = 0.4) {
     const container = getScrollContainer();
     const rect = el.getBoundingClientRect();
     const targetRatio = Math.max(0, Math.min(1, ratio));
@@ -3779,10 +3842,6 @@
       const absTop = rect.top + window.scrollY;
       window.scrollTo({ top: Math.max(0, absTop - window.innerHeight * targetRatio), behavior: scrollBehavior });
     }
-  }
-
-  function scrollToElement25pct(el) {
-    scrollToElementAtRatio(el, 0.25);
   }
 
   function setLawRevisionAreaExpanded(expanded) {
@@ -3869,14 +3928,14 @@
     if (guideTooltipPinned) {
       if (e.key === 'Escape') {
         hideShortcutGuideTooltip();
-        document.querySelector('#egov-ext-guide .egov-ext-guide-btn')?.focus();
+        focusShortcutGuideTrigger();
         e.preventDefault();
       }
       return;
     }
     // Let native header/footer buttons handle Enter/Space themselves.
     if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof Element
-        && e.target.closest('#egov-normal-cache-status, #egov-ext-header-controls')) return;
+        && e.target.closest('#egov-normal-cache-status, #egov-ext-header-controls, .egov-footer-menu')) return;
 
     const isGuideShortcut =
       e.key === '?' ||
@@ -3900,10 +3959,18 @@
       return;
     }
 
+    if (!activeDialog && app.handleFooterMenuKey(e, '.egov-footer-menu', extensionEnabled)) return;
+
     // ショートカット無効中はここで止める
     if (!extensionEnabled) return;
 
     const lowerKey = e.key.toLowerCase();
+    if (!activeDialog && !e.isComposing && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+        (lowerKey === 'f' || e.code === 'KeyF') && getCurrentLawIdFromUrl()) {
+      e.preventDefault();
+      if (!e.repeat) showFavoriteDialog();
+      return;
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const jumpDigit = app.getArticleJumpShortcutDigit(e);
     if (e.key.length > 1 && !jumpDigit) return;
@@ -3922,6 +3989,12 @@
       if (e.key === 'l') { e.preventDefault(); navigateJumpHistory(+1); return; }
       if (e.key === 'b') { e.preventDefault(); showBookmarkDialog(); return; }
       if (e.key === 'm') { e.preventDefault(); showTextHighlightListDialog(); return; }
+      if (lowerKey === 'f' && !e.shiftKey && !e.isComposing && getCurrentLawIdFromUrl()) {
+        e.preventDefault();
+        if (!e.repeat) app.toggleReadingMode();
+        return;
+      }
+      if (lowerKey === 'j') { e.preventDefault(); showOpenLawTabsDialog(); return; }
       if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
         if (!e.repeat) toggleBookmarkAtCurrentPosition();
@@ -3931,7 +4004,6 @@
       if (e.key === 'u') { e.preventDefault(); scrollPage(-0.8); return; }
       if (e.key === 'n') { e.preventDefault(); navigateArticle(+1); return; }
       if (e.key === 'p') { e.preventDefault(); navigateArticle(-1); return; }
-      if (e.key === 'f') { e.preventDefault(); showFavoriteDialog(); return; }
       if (e.key === 'c') { e.preventDefault(); toggleNumberMode(); return; }
       if (e.key === 'r') { e.preventDefault(); returnToJumpStart(); return; }
       if (lowerKey === 'e') { e.preventDefault(); toggleExternalReferenceLinks(); return; }
@@ -3982,6 +4054,78 @@
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeDialog(); });
     dialog.querySelector('.egov-ext-close')?.addEventListener('click', closeDialog);
     return dialog;
+  }
+
+  let loadingOpenLaws = false;
+  async function showOpenLawTabsDialog(previous = null, historyExpanded = false) {
+    if (loadingOpenLaws || activeDialog !== previous) return;
+    loadingOpenLaws = true;
+    let result;
+    try { result = await chrome.runtime.sendMessage({ type: 'egov-list-open-law-tabs' }); } catch {}
+    loadingOpenLaws = false;
+    if (activeDialog !== previous) return;
+    if (!result?.ok) {
+      showPageIndicator('法令一覧を取得できませんでした');
+      return;
+    }
+    if (previous) closeDialog();
+    const tabs = result.tabs || [];
+    const history = result.history || [];
+    const rows = [
+      ...tabs.map((tab) => ({ ...tab, rowKind: 'open' })),
+      ...history.map((item) => ({ ...item, title: item.lawName || item.lawId, active: false, rowKind: 'history' })),
+    ];
+    const multiStrokeHelp = rows.length > 0 ? '、<kbd>Backspace</kbd>で最後の入力を取消' : '';
+    const dialog = createDialog(`
+      <div class="egov-ext-dialog-header">
+        <div>
+          <div class="egov-ext-dialog-title">開いている法令を一覧表示（${tabs.length}）</div>
+          <div class="egov-ext-bookmark-key-status" aria-live="polite" hidden></div>
+        </div>
+        <button type="button" class="egov-ext-close" aria-label="閉じる">×</button>
+      </div>
+      <div class="egov-ext-bookmark-dialog-body">
+        <div class="egov-ext-bookmark-help"><kbd>ASDFJKL</kbd>で選択・移動、<kbd>n</kbd>/<kbd>p</kbd>で移動、<kbd>Enter</kbd>で移動／履歴から新規タブ、<kbd>Space</kbd>で開いているタブを閉じる${multiStrokeHelp}、<kbd>Esc</kbd>で閉じる</div>
+        <div class="egov-ext-bookmark-list" role="listbox" tabindex="0">
+          ${tabs.length ? '<div class="egov-ext-open-law-section">開いている法令</div>' : ''}
+          ${tabs.map((tab, index) => `
+            <div class="egov-ext-bookmark-row egov-ext-open-law-row" role="option" data-index="${index}" data-row-kind="open">
+              <div class="egov-ext-bookmark-shortcut" data-open-law-shortcut></div>
+              <div class="egov-ext-bookmark-content egov-ext-open-law-content">
+                <span class="egov-ext-open-law-mode${tab.mode === 'Lite' ? ' is-lite' : ''}">${escapeHtml(tab.mode)}</span>
+                <span class="egov-ext-bookmark-number">${escapeHtml(tab.title)}</span>
+                ${tab.active ? '<span class="egov-ext-open-law-current">現在表示しているタブ</span>' : ''}
+              </div>
+              <button type="button" class="egov-ext-bookmark-delete" data-index="${index}" aria-label="タブを閉じる" title="タブを閉じる">×</button>
+            </div>
+          `).join('')}
+          <div class="egov-ext-open-law-section is-history">開いた法令履歴 <button type="button" class="egov-ext-open-law-history-toggle" data-open-law-history-toggle aria-expanded="false">（<kbd>；</kbd>で<span data-open-law-history-action>表示する</span>）</button></div>
+          ${history.length ? history.map((item, historyIndex) => {
+            const index = tabs.length + historyIndex;
+            const isLite = item.mode === 'lite';
+            return `
+              <div class="egov-ext-bookmark-row egov-ext-open-law-row is-history-row" role="option" data-index="${index}" data-row-kind="history" hidden>
+                <div class="egov-ext-bookmark-shortcut" data-open-law-shortcut></div>
+                <div class="egov-ext-bookmark-content egov-ext-open-law-content">
+                  <span class="egov-ext-open-law-mode${isLite ? ' is-lite' : ''}">${isLite ? 'Lite' : 'e-Gov'}</span>
+                  <span class="egov-ext-bookmark-number">${escapeHtml(item.lawName || item.lawId)}</span>
+                </div>
+                <span class="egov-ext-open-law-spacer" aria-hidden="true"></span>
+              </div>`;
+          }).join('') : '<div class="egov-ext-bookmark-empty" data-open-law-history-empty hidden>開いた法令の履歴はありません。</div>'}
+        </div>
+      </div>
+    `, 'egov-ext-bookmark-mode');
+    activeDialog.classList.add('egov-ext-open-laws-mode');
+
+    const list = dialog.querySelector('.egov-ext-bookmark-list');
+    const status = dialog.querySelector('.egov-ext-bookmark-key-status');
+    const rowElements = [...dialog.querySelectorAll('.egov-ext-open-law-row')];
+    app.bindOpenLawList({
+      dialog, list, status, rowElements, rows, historyExpanded,
+      shortcutKeys: BOOKMARK_SHORTCUT_KEYS, notify: showPageIndicator, closeDialog,
+      reload: (expanded) => showOpenLawTabsDialog(activeDialog, expanded),
+    });
   }
 
   async function showFavoriteDialog() {
@@ -5243,7 +5387,7 @@
               el = el.parentElement;
             }
           }
-          highlightAndScroll(target, 0.25, { showReturnButton });
+          highlightAndScroll(target, app.ARTICLE_SCROLL_RATIO, { showReturnButton });
           return true;
         }
       } catch (_) {}
@@ -5256,7 +5400,7 @@
       if (el.children.length > 3) continue;
       const text = el.textContent.trim();
       if (text.length > 60) continue;
-      if (exactPattern.test(text)) { highlightAndScroll(el, 0.25, { showReturnButton }); return true; }
+      if (exactPattern.test(text)) { highlightAndScroll(el, app.ARTICLE_SCROLL_RATIO, { showReturnButton }); return true; }
     }
     return false;
   }
@@ -5302,7 +5446,7 @@
 
     if (!paraEl) return false;
 
-    if (!ni) { highlightAndScroll(paraEl, 0.25, { showReturnButton }); return true; }
+    if (!ni) { highlightAndScroll(paraEl, app.ARTICLE_SCROLL_RATIO, { showReturnButton }); return true; }
 
     let itemEl = null;
     for (const sel of [
@@ -5336,7 +5480,7 @@
     }
 
     if (!itemEl) return false;
-    highlightAndScroll(itemEl, 0.25, { showReturnButton });
+    highlightAndScroll(itemEl, app.ARTICLE_SCROLL_RATIO, { showReturnButton });
     return true;
   }
 
@@ -5346,15 +5490,10 @@
     const container = getScrollContainer();
     const targetRatio = Math.max(0, Math.min(1, viewportRatio));
 
-    if (container) {
-      const rect = el.getBoundingClientRect();
-      const cRect = container.getBoundingClientRect();
-      const top = rect.top - cRect.top + container.scrollTop - (container.clientHeight * targetRatio);
-      container.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior });
-    } else {
-      const top = el.getBoundingClientRect().top + window.scrollY - (window.innerHeight * targetRatio);
-      window.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior });
-    }
+    const origin = container ? container.getBoundingClientRect().top + container.clientTop : 0;
+    const height = container ? container.clientHeight : window.innerHeight;
+    const top = el.getBoundingClientRect().top - origin + (container?.scrollTop ?? window.scrollY);
+    app.scrollArticleTo(el, container, top - height * targetRatio, scrollBehavior);
 
     requestAnimationFrame(() => {
       flashElementHighlight(el);
@@ -6132,43 +6271,16 @@
     return articles;
   }
 
+  for (const type of ['wheel', 'pointerdown', 'touchmove']) {
+    document.addEventListener(type, app.interruptArticleScroll, { capture: true, passive: true });
+  }
+
   function navigateArticle(direction) {
-    const articles = getAllArticles();
-    if (articles.length === 0) return;
-
-    const container = getScrollContainer();
-    const containerRect = container ? container.getBoundingClientRect() : null;
-    const anchorTop = container ? container.clientHeight * 0.25 : window.innerHeight * 0.25;
-
-    function getViewportTop(el) {
-      const rect = el.getBoundingClientRect();
-      return containerRect ? rect.top - containerRect.top : rect.top;
-    }
-
-    let low = 0;
-    let high = articles.length - 1;
-    let currentIdx = -1;
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      if (getViewportTop(articles[mid]) <= anchorTop + 1) {
-        currentIdx = mid;
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-
-    const targetIdx = direction > 0 ? currentIdx + 1 : currentIdx - 1;
-    if (targetIdx < 0 || targetIdx >= articles.length) return;
-
-    const targetEl = articles[targetIdx];
-    keyboardBookmarkTargetId = targetEl.id || '';
-
+    const target = app.stepArticle(getAllArticles(), direction, getScrollContainer(), scrollBehavior);
+    if (!target) return;
+    keyboardBookmarkTargetId = target.id || '';
     clearHighlights();
-    scrollToElement25pct(targetEl);
-    requestAnimationFrame(() => {
-      flashElementHighlight(targetEl);
-    });
+    requestAnimationFrame(() => flashElementHighlight(target));
   }
 
   function moveToFirstArticleOnLoad() {
@@ -6182,15 +6294,9 @@
       autoMovedToFirstArticle = true;
       const firstArticle = articles[0];
       const container = getScrollContainer();
-      if (container) {
-        const rect = firstArticle.getBoundingClientRect();
-        const cRect = container.getBoundingClientRect();
-        const top = rect.top - cRect.top + container.scrollTop;
-        container.scrollTo({ top: Math.max(0, top - 16), behavior: 'instant' });
-      } else {
-        const top = firstArticle.getBoundingClientRect().top + window.scrollY;
-        window.scrollTo({ top: Math.max(0, top - 16), behavior: 'instant' });
-      }
+      const origin = container ? container.getBoundingClientRect().top + container.clientTop : 0;
+      const top = firstArticle.getBoundingClientRect().top - origin + (container?.scrollTop ?? window.scrollY);
+      app.scrollArticleTo(firstArticle, container, top - 16, 'instant');
       return true;
     };
 
@@ -7193,13 +7299,13 @@
     if (container) {
       const cRect  = container.getBoundingClientRect();
       const absTop = rect.top - cRect.top + container.scrollTop;
-      const preferredOffset = container.clientHeight * 0.25;
+      const preferredOffset = container.clientHeight * app.ARTICLE_SCROLL_RATIO;
       const unobscuredOffset = Math.max(0, dialogBottom + gap - cRect.top);
       const targetOffset = Math.min(container.clientHeight - gap, Math.max(preferredOffset, unobscuredOffset));
       container.scrollTo({ top: Math.max(0, absTop - targetOffset), behavior: scrollBehavior });
     } else {
       const absTop = rect.top + window.scrollY;
-      const preferredOffset = window.innerHeight * 0.25;
+      const preferredOffset = window.innerHeight * app.ARTICLE_SCROLL_RATIO;
       const targetOffset = Math.min(window.innerHeight - gap, Math.max(preferredOffset, dialogBottom + gap));
       window.scrollTo({ top: Math.max(0, absTop - targetOffset), behavior: scrollBehavior });
     }
@@ -7654,15 +7760,25 @@
     if (!toggle) return;
     toggle.textContent = 'ショートカット';
     setHeaderToggleButtonState(toggle, extensionEnabled, `ショートカットを${extensionEnabled ? '無効化' : '有効化'}（ALT+P）`);
+    syncHeaderToggleMenuItems();
   }
 
   function showShortcutGuideTooltip() {
     const guide = document.getElementById('egov-ext-guide');
-    if (!guide) return;
+    const tooltip = document.getElementById('egov-ext-guide-panel');
+    if (!guide || !tooltip) return;
+    const menu = guide.closest('.egov-footer-menu');
+    if (menu) {
+      if (tooltip.parentElement !== menu) menu.appendChild(tooltip);
+      if (!menu.querySelector('.egov-footer-menu-panel').hidden) {
+        menu.querySelector('.egov-footer-menu-toggle')?.click();
+      }
+    }
     guideTooltipPinned = true;
-    guide.querySelector('.egov-ext-guide-tooltip').hidden = false;
+    tooltip.hidden = false;
     guide.classList.add('egov-ext-guide-open');
     guide.querySelector('.egov-ext-guide-btn').setAttribute('aria-expanded', 'true');
+    tooltip.querySelector('.egov-ext-guide-close-button')?.focus();
   }
 
   function hideShortcutGuideTooltip() {
@@ -7670,8 +7786,15 @@
     guideTooltipPinned = false;
     if (!guide) return;
     guide.classList.remove('egov-ext-guide-open');
-    guide.querySelector('.egov-ext-guide-tooltip').hidden = true;
+    const tooltip = document.getElementById('egov-ext-guide-panel');
+    if (tooltip) tooltip.hidden = true;
     guide.querySelector('.egov-ext-guide-btn').setAttribute('aria-expanded', 'false');
+  }
+
+  function focusShortcutGuideTrigger() {
+    const guide = document.getElementById('egov-ext-guide');
+    (guide?.closest('.egov-footer-menu')?.querySelector('.egov-footer-menu-toggle') ||
+      guide?.querySelector('.egov-ext-guide-btn'))?.focus();
   }
 
   window.addEventListener('blur', () => {
@@ -7679,7 +7802,8 @@
   });
   document.addEventListener('pointerdown', (event) => {
     const guide = document.getElementById('egov-ext-guide');
-    if (guideTooltipPinned && guide && !guide.contains(event.target)) hideShortcutGuideTooltip();
+    const tooltip = document.getElementById('egov-ext-guide-panel');
+    if (guideTooltipPinned && !guide?.contains(event.target) && !tooltip?.contains(event.target)) hideShortcutGuideTooltip();
   });
 
   // ==================
@@ -7690,12 +7814,15 @@
     const footer = document.getElementById('egov-normal-cache-actions');
     if (!footer) return;
     ensureLightweightViewerButton();
-    if (document.getElementById('egov-ext-guide')) return;
+    if (document.getElementById('egov-ext-guide')) {
+      ensureHeaderToggleMenuItems();
+      return;
+    }
 
     const guide = document.createElement('div');
     guide.id = 'egov-ext-guide';
     guide.innerHTML = `
-      <button type="button" class="egov-ext-guide-btn" title="ヘルプ（?）" aria-expanded="false" aria-controls="egov-ext-guide-panel" aria-haspopup="dialog">ヘルプ</button>
+      <button type="button" class="egov-ext-guide-btn" title="ショートカットキーの確認（?）" aria-expanded="false" aria-controls="egov-ext-guide-panel" aria-haspopup="dialog">ショートカットキーの確認</button>
       <div id="egov-ext-guide-panel" class="egov-ext-guide-tooltip" role="dialog" aria-label="キーボードショートカット" hidden>
         <div class="egov-ext-guide-header">
           <div class="egov-ext-guide-title">キーボードショートカット</div>
@@ -7705,10 +7832,13 @@
           <tr><td><kbd>0</kbd>〜<kbd>9</kbd></td>
               <td>条文ジャンプ<br>
                 <span class="egov-ext-guide-sub"><kbd>.</kbd>で項・号（3.2.1=第3条第2項第1号）</span></td></tr>
+          <tr><td><kbd>F</kbd></td><td>全画面表示の切り替え</td></tr>
+          <tr><td><kbd>i</kbd></td><td>下部メニューを開閉（N/P または ↓/↑ で選択、Enterで実行）</td></tr>
+          <tr><td><kbd>j</kbd></td><td>開いている法令を一覧表示</td></tr>
           <tr><td><kbd>h</kbd> / <kbd>l</kbd></td>
               <td>ジャンプ履歴を前後に移動</td></tr>
           <tr><td><kbd>n</kbd> / <kbd>p</kbd></td>
-              <td>次/前の条文を画面上端に表示</td></tr>
+              <td>次/前の条文に移動</td></tr>
           <tr><td><kbd>d</kbd> / <kbd>u</kbd></td>
               <td>下/上へ80%スクロール</td></tr>
           <tr><td><kbd>w</kbd></td>
@@ -7763,7 +7893,7 @@
     const sRow = [...guideTable.querySelectorAll('tr')].find((tr) => tr.querySelector('td')?.textContent.trim() === 's');
     if (sRow) {
       sRow.insertAdjacentHTML('beforebegin', `
-        <tr><td><kbd>f</kbd></td><td>お気に入りに追加 / 解除</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>F</kbd></td><td>お気に入りに追加 / 解除</td></tr>
         <tr><td><kbd>a</kbd></td><td>条文リンクコピー<br><span class="egov-ext-guide-sub">Enter=URL / Ctrl+Enter=条項+URL / Shift+Enter=法令名+条文番号+URL</span></td></tr>
       `);
     }
@@ -7779,7 +7909,7 @@
     const helpActions = document.createElement('div');
     helpActions.className = 'egov-normal-cache-help-actions';
     for (const { id, label, action } of [
-      { id: 'egov-ext-footer-manual-button', label: 'マニュアル', action: openManualPageFromGuide },
+      { id: 'egov-ext-footer-manual-button', label: 'マニュアルを開く', action: openManualPageFromGuide },
       { id: 'egov-ext-footer-options-button', label: 'オプション', action: () => {
         chrome.runtime.sendMessage({ type: 'egov-open-options-page' }).catch(() => {});
       } },
@@ -7794,10 +7924,17 @@
         event.stopPropagation();
         action();
       });
-      (id === 'egov-ext-footer-options-button' ? helpActions : footer).appendChild(button);
+      const parent = id === 'egov-ext-footer-options-button' ? helpActions : footer;
+      if (id === 'egov-ext-footer-manual-button') {
+        const separator = document.createElement('hr');
+        separator.className = 'egov-footer-menu-separator egov-footer-menu-manual-separator';
+        parent.appendChild(separator);
+      }
+      parent.appendChild(button);
     }
     helpActions.appendChild(guide);
     footer.appendChild(helpActions);
+    ensureHeaderToggleMenuItems();
 
     guide.querySelector('.egov-ext-guide-btn').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -7806,7 +7943,7 @@
     });
     guide.querySelector('.egov-ext-guide-close-button').addEventListener('click', () => {
       hideShortcutGuideTooltip();
-      guide.querySelector('.egov-ext-guide-btn').focus();
+      focusShortcutGuideTrigger();
     });
     updateGuideButtonState();
   }
@@ -7825,7 +7962,10 @@
   }
 
   function applyDefaultLawSidebarVisibility() {
-    chrome.storage.local.get(['hideLawSidebarDefault'], ({ hideLawSidebarDefault }) => {
+    chrome.storage.local.get(['hideLawSidebarDefault', 'readingModeDefault'], ({ hideLawSidebarDefault, readingModeDefault }) => {
+      if (readingModeDefault === true && !document.documentElement.classList.contains('egov-reading-mode')) {
+        globalThis.EgovApp?.toggleReadingMode();
+      }
       if (hideLawSidebarDefault !== true || setLawRevisionAreaExpanded(true)) return;
 
       const observer = new MutationObserver(() => {
@@ -7866,6 +8006,13 @@
   }
 
   async function initializeLawPageFeatures() {
+    const currentLawId = getCurrentLawIdFromUrl();
+    if (currentLawId) {
+      chrome.runtime.sendMessage({
+        type: 'egov-record-open-law-mode',
+        law: { lawId: currentLawId, lawName: getCurrentLawName(), mode: 'normal' },
+      }).catch(() => {});
+    }
     const highlightSettings = await chrome.storage.local.get([TEXT_HIGHLIGHT_ENABLED_KEY]).catch(() => ({}));
     textHighlightFeatureEnabled = highlightSettings[TEXT_HIGHLIGHT_ENABLED_KEY] !== false;
     invalidateArticleCache();

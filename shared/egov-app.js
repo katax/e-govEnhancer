@@ -11,6 +11,7 @@
     liteModeDefault: 'liteModeDefault',
   });
   const FAVORITES_MAX = 50;
+  const ARTICLE_SCROLL_RATIO = 0.3;
 
   function normalizeArticleJumpInput(value) {
     return value.replace(/[Ａ-Ｚａ-ｚ０-９．－]/g, character =>
@@ -530,7 +531,391 @@
     return popup;
   }
 
+  // A jump can land at a different height from N/P, or be clamped at either end.
+  // Remember the element only while the reader is still at that destination.
+  let articlePosition = null;
+
+  function interruptArticleScroll() {
+    if (articlePosition?.moving) articlePosition = null;
+  }
+
+  function scrollArticleTo(element, container, top, behavior, index = -1) {
+    const article = element.closest('.law-article, section[id*="-At_"], article[id*="-At_"]');
+    const scroller = container || document.scrollingElement;
+    const destination = Math.max(0, Math.min(top, scroller.scrollHeight - scroller.clientHeight));
+    const moving = behavior === 'smooth' && Math.abs(scroller.scrollTop - destination) > 1;
+    articlePosition = article && { article, scroller, index, destination, moving };
+    (container || window).scrollTo({ top: destination, behavior });
+    if (!moving || !article) return;
+    const position = articlePosition;
+    const eventTarget = container || document;
+    const finish = () => {
+      position.moving = false;
+      eventTarget.removeEventListener('scrollend', finish);
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(finish, 1500);
+    eventTarget.addEventListener('scrollend', finish);
+  }
+
+  function stepArticle(articles, direction, container, behavior, scrollTarget = scrollArticleTo) {
+    if (!articles.length) return null;
+    const scroller = container || document.scrollingElement;
+    const height = container ? container.clientHeight : window.innerHeight;
+    const anchor = (container ? container.getBoundingClientRect().top + container.clientTop : 0) + height * ARTICLE_SCROLL_RATIO;
+    const position = articlePosition;
+    let current = -1;
+    if (position?.scroller === scroller &&
+        (position.moving || Math.abs(scroller.scrollTop - position.destination) <= 1)) {
+      current = articles[position.index] === position.article
+        ? position.index : articles.indexOf(position.article);
+    }
+    if (current < 0) {
+      let low = 0;
+      let high = articles.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (articles[mid].getBoundingClientRect().top <= anchor + 1) low = mid + 1;
+        else high = mid;
+      }
+      current = low - 1;
+      if (scroller.scrollTop <= 1 && current > 0) current = 0;
+    }
+    const index = current + direction;
+    const target = articles[index];
+    if (!target) return null;
+    const top = scroller.scrollTop + target.getBoundingClientRect().top - anchor;
+    scrollTarget(target, container, top, behavior, index);
+    return target;
+  }
+
+  function syncReadingModeMenuItem(group) {
+    let item = group.querySelector('.egov-reading-mode-item');
+    if (!item) {
+      item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'egov-reading-mode-item';
+      item.addEventListener('click', toggleReadingMode);
+      group.prepend(item);
+    }
+    const label = document.documentElement.classList.contains('egov-reading-mode')
+      ? '通常表示に戻す（F）' : '全画面表示に切り替える（F）';
+    if (item.textContent !== label) item.textContent = label;
+  }
+
+  function toggleReadingMode() {
+    const root = document.documentElement;
+    const enabled = !root.classList.contains('egov-reading-mode');
+    document.querySelector('.egov-footer-menu-toggle[aria-expanded="true"], .viewer-footer-menu-toggle[aria-expanded="true"]')?.click();
+    if (enabled) {
+      const button = document.createElement('button');
+      button.id = 'egov-restore-view';
+      button.type = 'button';
+      button.textContent = '通常表示に戻す';
+      button.title = '通常表示に戻す（F）';
+      button.addEventListener('click', toggleReadingMode);
+      document.body.append(button);
+    } else {
+      document.getElementById('egov-restore-view')?.remove();
+    }
+    // Keep the same text in view when the metadata above it disappears.
+    const revision = document.getElementById('revision');
+    const text = revision?.querySelector('#provisionview') || document.querySelector('.viewer-shell');
+    const scroller = revision || document.scrollingElement;
+    const top = text?.getBoundingClientRect().top;
+    const wasScrolled = scroller?.scrollTop > 0;
+    const handled = !document.dispatchEvent(new Event('egov-reading-mode-before-change', { cancelable: true }));
+    root.classList.toggle('egov-reading-mode', enabled);
+    if (!handled && text && wasScrolled) {
+      scroller.scrollBy({ top: text.getBoundingClientRect().top - top, behavior: 'instant' });
+    }
+    document.dispatchEvent(new Event('egov-reading-mode-after-change'));
+    const frameDocument = document.querySelector('.compare-frame')?.contentDocument;
+    if (frameDocument) {
+      frameDocument.dispatchEvent(new Event('egov-reading-mode-before-change', { cancelable: true }));
+      frameDocument.documentElement.classList.toggle('egov-reading-mode', enabled);
+      frameDocument.dispatchEvent(new Event('egov-reading-mode-after-change'));
+    }
+  }
+
+  function handleFooterMenuKey(event, menuSelector, shortcutsEnabled = true) {
+    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return false;
+    const key = event.key === 'ArrowDown' ? 'n' : event.key === 'ArrowUp' ? 'p' : event.key.toLowerCase();
+    if (key !== 'i' && key !== 'n' && key !== 'p') return false;
+    const menu = document.querySelector(menuSelector);
+    const toggle = menu?.querySelector(menuSelector + '-toggle');
+    const panel = menu?.querySelector(menuSelector + '-panel');
+    if (!toggle || !panel) return false;
+    if (!document.documentElement.classList.contains('egov-reading-mode') && !toggle.getClientRects().length) return false;
+    if (panel.hidden && (key !== 'i' || !shortcutsEnabled)) return false;
+
+    event.preventDefault();
+    if (key === 'i') {
+      if (event.repeat) return true;
+      toggle.click();
+      if (panel.hidden) {
+        toggle.focus({ preventScroll: true });
+      } else {
+        panel.tabIndex = -1;
+        panel.scrollTop = 0;
+        panel.focus({ preventScroll: true });
+      }
+      return true;
+    }
+    const items = [...panel.querySelectorAll('button:enabled')].filter(item => item.getClientRects().length);
+    if (!items.length) return true;
+    const current = items.indexOf(document.activeElement);
+    const start = key === 'p' ? items.length - 1 : 0;
+    const next = current < 0 ? start
+      : (current + (key === 'p' ? -1 : 1) + items.length) % items.length;
+    const item = items[next];
+    item.focus({ preventScroll: true });
+    const bounds = panel.getBoundingClientRect();
+    const rect = item.getBoundingClientRect();
+    if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 4;
+    else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 4;
+    return true;
+  }
+
+  function buildOpenLawShortcutCodes(count, shortcutKeys) {
+    if (!count) return [];
+    const base = shortcutKeys.length;
+    if (count <= base) return shortcutKeys.slice(0, count);
+    // Keep the first row on FF when multiple strokes are needed.
+    let strokeCount = 2;
+    let reserved = 1;
+    while (count - 1 > (base * base - 1) * reserved) {
+      strokeCount += 1;
+      reserved *= base;
+    }
+    return Array.from({ length: count }, (_, index) => {
+      if (index === 0) return shortcutKeys[0].repeat(2);
+      let value = reserved + index - 1;
+      const chars = Array(strokeCount).fill(shortcutKeys[0]);
+      for (let position = strokeCount - 1; position >= 0; position -= 1) {
+        chars[position] = shortcutKeys[value % base];
+        value = Math.floor(value / base);
+      }
+      return chars.join('');
+    });
+  }
+
+  function bindOpenLawList({ dialog, list, status, rowElements, rows, historyExpanded = false,
+    shortcutKeys, notify, closeDialog, reload }) {
+    let prefix = '';
+    let selectedVisibleIndex = -1;
+    let selectionMode = 'none';
+    let visibleIndexes = [];
+    let shortcutCodes = [];
+    const historyToggle = list.querySelector('[data-open-law-history-toggle]');
+    const historyEmpty = list.querySelector('[data-open-law-history-empty]');
+    const openCount = rows.filter(row => row.rowKind === 'open').length;
+
+    function updateShortcuts() {
+      shortcutCodes = buildOpenLawShortcutCodes(historyExpanded ? rows.length : openCount, shortcutKeys);
+      rowElements.forEach((rowEl, index) => {
+        const code = shortcutCodes[index] || '';
+        const shortcut = rowEl.querySelector('[data-open-law-shortcut]');
+        rowEl.dataset.shortcut = code;
+        shortcut.innerHTML = [...code].map(key => `<kbd>${key.toUpperCase()}</kbd>`).join('');
+        shortcut.setAttribute('aria-label', `ショートカット ${code.toUpperCase()}`);
+      });
+      historyToggle.setAttribute('aria-expanded', String(historyExpanded));
+      historyToggle.querySelector('[data-open-law-history-action]').textContent = historyExpanded ? '非表示にする' : '表示する';
+      if (historyEmpty) historyEmpty.hidden = !historyExpanded;
+    }
+
+    function toggleHistory() {
+      historyExpanded = !historyExpanded;
+      prefix = '';
+      selectedVisibleIndex = -1;
+      selectionMode = 'none';
+      updateShortcuts();
+      updateRows();
+      list.focus({ preventScroll: true });
+    }
+
+    function updateRows({ scroll = false } = {}) {
+      visibleIndexes = [];
+      rowElements.forEach((rowEl, index) => {
+        const code = shortcutCodes[index];
+        const visible = !!code && (!prefix || code.startsWith(prefix));
+        rowEl.hidden = !visible;
+        if (visible) visibleIndexes.push(index);
+      });
+      if (selectedVisibleIndex >= visibleIndexes.length) {
+        selectedVisibleIndex = -1;
+        selectionMode = 'none';
+      }
+      rowElements.forEach((rowEl) => rowEl.classList.remove('is-selected', 'is-pointer-selected'));
+      const selectedIndex = visibleIndexes[selectedVisibleIndex];
+      const selected = Number.isInteger(selectedIndex) ? rowElements[selectedIndex] : null;
+      if (selectionMode === 'keyboard') selected?.classList.add('is-selected');
+      if (selectionMode === 'pointer') selected?.classList.add('is-pointer-selected');
+      if (selectionMode === 'keyboard') selected?.setAttribute('aria-selected', 'true');
+      rowElements.filter((rowEl) => rowEl !== selected).forEach((rowEl) => rowEl.removeAttribute('aria-selected'));
+      if (selectionMode !== 'keyboard') selected?.removeAttribute('aria-selected');
+      status.hidden = !prefix;
+      status.textContent = prefix ? `入力: ${prefix.toUpperCase()}（${visibleIndexes.length}件）` : '';
+      if (scroll) (selected || rowElements[visibleIndexes[0]])?.scrollIntoView({ block: 'nearest' });
+    }
+
+    function moveSelection(delta) {
+      if (!visibleIndexes.length) return;
+      selectedVisibleIndex = selectedVisibleIndex < 0
+        ? (delta > 0 ? 0 : visibleIndexes.length - 1)
+        : (selectedVisibleIndex + delta + visibleIndexes.length) % visibleIndexes.length;
+      selectionMode = 'keyboard';
+      updateRows({ scroll: true });
+    }
+
+    let busy = false;
+    async function runAction(message, refresh = false) {
+      if (busy) return;
+      busy = true;
+      try {
+        const response = await chrome.runtime.sendMessage(message).catch(() => null);
+        if (!dialog.isConnected) return;
+        if (!response?.ok) {
+          notify('操作できませんでした。法令一覧を開き直してください');
+          return;
+        }
+        if (refresh) await reload(historyExpanded);
+        else closeDialog();
+      } finally {
+        busy = false;
+      }
+    }
+
+    function focusTab(row) {
+      return runAction({ type: 'egov-focus-open-law-tab', tabId: row.id, expectedUrl: row.url });
+    }
+
+    function openHistoryLaw(row) {
+      return runAction({ type: 'egov-open-law-history-item', law: row });
+    }
+
+    function closeTab(row, confirmClose) {
+      if (busy || (confirmClose && !window.confirm('「' + row.title + '」のタブを閉じますか？'))) return;
+      return runAction({ type: 'egov-close-open-law-tab', tabId: row.id, expectedUrl: row.url }, true);
+    }
+
+    list.addEventListener('click', (event) => {
+      if (event.target.closest('[data-open-law-history-toggle]')) {
+        toggleHistory();
+        return;
+      }
+      const closeButton = event.target.closest('button[data-index]');
+      if (closeButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        const row = rows[Number(closeButton.dataset.index)];
+        if (row?.rowKind === 'open') closeTab(row, false);
+        return;
+      }
+      const rowEl = event.target.closest('[data-row-kind]');
+      const row = rowEl ? rows[Number(rowEl.dataset.index)] : null;
+      if (row?.rowKind === 'open') focusTab(row);
+      else if (row?.rowKind === 'history') openHistoryLaw(row);
+    });
+    list.addEventListener('pointermove', (event) => {
+      const rowEl = event.target.closest('[data-row-kind]');
+      const rowIndex = rowEl ? Number(rowEl.dataset.index) : -1;
+      const visibleIndex = visibleIndexes.indexOf(rowIndex);
+      if (visibleIndex < 0) {
+        if (selectionMode === 'pointer') {
+          selectedVisibleIndex = -1;
+          selectionMode = 'none';
+          updateRows();
+        }
+        return;
+      }
+      if (selectionMode === 'pointer' && selectedVisibleIndex === visibleIndex) return;
+      selectedVisibleIndex = visibleIndex;
+      selectionMode = 'pointer';
+      updateRows();
+    });
+    list.addEventListener('pointerleave', () => {
+      if (selectionMode !== 'pointer') return;
+      selectedVisibleIndex = -1;
+      selectionMode = 'none';
+      updateRows();
+    });
+    dialog.addEventListener('keydown', (event) => {
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+      const lower = event.key.toLowerCase();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDialog();
+        return;
+      }
+      if (event.target === historyToggle && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault();
+        if (!event.repeat) toggleHistory();
+        return;
+      }
+      if (lower === 'n' || event.key === 'ArrowDown') { event.preventDefault(); moveSelection(1); return; }
+      if (lower === 'p' || event.key === 'ArrowUp') { event.preventDefault(); moveSelection(-1); return; }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        const rowIndex = visibleIndexes[selectedVisibleIndex];
+        if (Number.isInteger(rowIndex)) {
+          const row = rows[rowIndex];
+          if (row.rowKind === 'open') focusTab(row);
+          else openHistoryLaw(row);
+        }
+        return;
+      }
+      if (event.key === ' ' || event.code === 'Space') {
+        event.preventDefault();
+        const rowIndex = visibleIndexes[selectedVisibleIndex];
+        if (!event.repeat && Number.isInteger(rowIndex) && rows[rowIndex].rowKind === 'open') closeTab(rows[rowIndex], true);
+        return;
+      }
+      if (event.key === ';' || event.key === '；' || event.code === 'Semicolon') {
+        event.preventDefault();
+        if (!event.repeat) toggleHistory();
+        return;
+      }
+      if (event.key === 'Backspace') {
+        event.preventDefault();
+        if (!prefix) return;
+        prefix = prefix.slice(0, -1);
+        selectedVisibleIndex = -1;
+        selectionMode = 'none';
+        updateRows();
+        return;
+      }
+      if (!shortcutKeys.includes(lower) || !shortcutCodes.length) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      const nextPrefix = `${prefix}${lower}`;
+      if (!shortcutCodes.some((code) => code.startsWith(nextPrefix))) return;
+      prefix = nextPrefix;
+      selectedVisibleIndex = -1;
+      selectionMode = 'none';
+      updateRows({ scroll: true });
+      if (visibleIndexes.length === 1 && shortcutCodes[visibleIndexes[0]] === prefix) {
+        const row = rows[visibleIndexes[0]];
+        if (row.rowKind === 'open') focusTab(row);
+        else openHistoryLaw(row);
+      }
+    });
+    updateShortcuts();
+    updateRows();
+    list.focus();
+  }
+
   global.EgovApp = Object.freeze({
+    interruptArticleScroll,
+    scrollArticleTo,
+    ARTICLE_SCROLL_RATIO,
+    stepArticle,
+    syncReadingModeMenuItem,
+    toggleReadingMode,
+    handleFooterMenuKey,
+    bindOpenLawList,
     bindArticleJumpInput,
     getArticleJumpShortcutDigit,
     normalizeArticleJumpInput,

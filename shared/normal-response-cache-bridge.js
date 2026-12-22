@@ -190,7 +190,9 @@
           button.disabled = false;
         }
       });
-      actions.append(button);
+      const separator = document.createElement('hr');
+      separator.className = 'egov-footer-menu-separator egov-footer-menu-download-separator';
+      actions.append(separator, button);
       bar.append(label, actions);
     }
     let host = footerHost;
@@ -201,12 +203,14 @@
       footerDirty = false;
     }
     if (footerHost !== host) {
+      restoreNativeFooterControls();
       footerHost?.classList.remove('egov-ext-footer-host');
       footerHost = host;
     }
     if (host) {
       if (!host.classList.contains('egov-ext-footer-host')) host.classList.add('egov-ext-footer-host');
       if (bar.parentElement !== host) host.prepend(bar);
+      ensureFooterMenu(host);
     } else if (bar.isConnected) bar.remove();
     bar.hidden = !lawId();
     const tab = document.querySelector('input[name="segments-provisionviews"]:checked')?.value
@@ -221,6 +225,74 @@
       shownLaw = view;
       label.textContent = '法令ファイル取得日時：確認中';
       resetUpdateCheck();
+    }
+  }
+  const nativeFooterControls = new Map();
+  function restoreNativeFooterControls() {
+    for (const [control, placeholder] of nativeFooterControls) {
+      if (placeholder.parentNode) placeholder.replaceWith(control);
+      else control.remove();
+    }
+    nativeFooterControls.clear();
+  }
+  function ensureFooterMenu(host) {
+    if (!host) return;
+    let menu = bar.querySelector(':scope > .egov-footer-menu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.className = 'egov-footer-menu';
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'egov-footer-menu-toggle';
+      toggle.textContent = '☰';
+      toggle.title = 'ツールバー';
+      toggle.setAttribute('aria-label', 'ツールバーを開く');
+      toggle.setAttribute('aria-expanded', 'false');
+      const panel = document.createElement('div');
+      panel.className = 'egov-footer-menu-panel';
+      panel.hidden = true;
+      panel.setAttribute('aria-label', 'ツールバー');
+      const setMenuOpen = (open) => {
+        panel.hidden = !open;
+        if (open) panel.dispatchEvent(new Event('egov-menu-open'));
+        toggle.setAttribute('aria-expanded', String(!panel.hidden));
+        toggle.setAttribute('aria-label', panel.hidden ? 'ツールバーを開く' : 'ツールバーを閉じる');
+      };
+      toggle.addEventListener('click', () => {
+        setMenuOpen(panel.hidden);
+      });
+      panel.addEventListener('click', event => {
+        const item = event.target.closest?.('button');
+        if (!item || item.disabled) return;
+        setMenuOpen(false);
+        toggle.focus();
+      }, true);
+      document.addEventListener('pointerdown', event => {
+        if (!panel.hidden && !menu.contains(event.target)) {
+          setMenuOpen(false);
+        }
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !panel.hidden) {
+          setMenuOpen(false);
+          toggle.focus();
+        }
+      });
+      menu.append(toggle, panel);
+      bar.prepend(menu);
+    }
+
+    const panel = menu.querySelector('.egov-footer-menu-panel');
+    const actions = bar.querySelector('#egov-normal-cache-actions');
+    if (actions && actions.parentElement !== panel) panel.append(actions);
+    for (const control of [...host.querySelectorAll('button.toolbarbutton')]) {
+      if (menu.contains(control) || control.closest('#egov-normal-cache-status')) continue;
+      const label = `${control.textContent || ''} ${control.getAttribute('aria-label') || ''} ${control.title || ''}`;
+      if (/印刷|ダウンロード|\bprint\b|\bdownload\b/i.test(label)) continue;
+      const placeholder = document.createComment('egov-footer-control');
+      control.before(placeholder);
+      nativeFooterControls.set(control, placeholder);
+      panel.append(control);
     }
   }
   function isBody(request) {

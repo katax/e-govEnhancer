@@ -14,6 +14,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const smoothToggle = document.getElementById('smoothScrollToggle');
   const liteModeDefaultToggle = document.getElementById('liteModeDefaultToggle');
   const hideLawSidebarDefaultToggle = document.getElementById('hideLawSidebarDefaultToggle');
+  const readingModeDefaultToggle = document.getElementById('readingModeDefaultToggle');
   const sectionHeaderToggles = {
     sectionHeaderColorEnabled: document.getElementById('sectionHeaderColorToggle'),
     sectionHeaderStickyEnabled: document.getElementById('sectionHeaderStickyToggle'),
@@ -94,6 +95,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   smoothToggle.checked = false;
   liteModeDefaultToggle.checked = false;
   hideLawSidebarDefaultToggle.checked = false;
+  readingModeDefaultToggle.checked = false;
   textHighlightsEnabledToggle.checked = true;
   lawRefClickToggle.checked = true;
   lawRefHoverPopupToggle.checked = false;
@@ -134,6 +136,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     'scrollBehavior',
     'liteModeDefault',
     'hideLawSidebarDefault',
+    'readingModeDefault',
     ...Object.keys(sectionHeaderToggles),
     NORMAL_RESPONSE_CACHE_LIMITS.storageKey,
     NORMAL_RESPONSE_CACHE_FREQUENCY_KEY,
@@ -150,6 +153,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     scrollBehavior,
     liteModeDefault,
     hideLawSidebarDefault,
+    readingModeDefault,
     normalResponseCacheCapacityMiB,
     normalResponseCacheFrequency,
     textHighlightsEnabled,
@@ -171,6 +175,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     smoothToggle.checked = (scrollBehavior === 'smooth');
     liteModeDefaultToggle.checked = (typeof liteModeDefault === 'boolean') ? liteModeDefault : false;
     hideLawSidebarDefaultToggle.checked = (typeof hideLawSidebarDefault === 'boolean') ? hideLawSidebarDefault : false;
+    readingModeDefaultToggle.checked = readingModeDefault === true;
     for (const [key, toggle] of Object.entries(sectionHeaderToggles)) {
       toggle.checked = sectionHeaderSettings[key] !== false;
     }
@@ -792,6 +797,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   hideLawSidebarDefaultToggle.addEventListener('change', () => {
     persistLocal({ hideLawSidebarDefault: hideLawSidebarDefaultToggle.checked });
+  });
+
+  readingModeDefaultToggle.addEventListener('change', () => {
+    persistLocal({ readingModeDefault: readingModeDefaultToggle.checked });
   });
 
   for (const [key, toggle] of Object.entries(sectionHeaderToggles)) {

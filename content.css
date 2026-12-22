@@ -330,6 +330,79 @@
   overflow: visible !important;
 }
 
+.egov-ext-bookmark-content.egov-ext-open-law-content {
+  align-items: center !important;
+  gap: 8px !important;
+  white-space: normal !important;
+}
+
+.egov-ext-open-law-content .egov-ext-bookmark-number {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  overflow-wrap: anywhere !important;
+}
+
+.egov-ext-open-law-mode {
+  flex: 0 0 44px !important;
+  box-sizing: border-box !important;
+  padding: 2px 5px !important;
+  border-radius: 5px !important;
+  background: #dbeafe !important;
+  color: #1d4ed8 !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  line-height: 1.4 !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+}
+
+.egov-ext-open-law-mode.is-lite {
+  background: #dcfce7 !important;
+  color: #166534 !important;
+}
+
+.egov-ext-open-law-section {
+  padding: 5px 12px !important;
+  color: #475569 !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+}
+
+.egov-ext-open-law-section.is-history {
+  margin-top: 16px !important;
+  padding-top: 12px !important;
+  border-top: 1px solid rgba(100, 116, 139, 0.28) !important;
+}
+
+.egov-ext-open-law-history-toggle {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font: inherit !important;
+  cursor: pointer !important;
+}
+
+.egov-ext-open-laws-mode [data-open-law-history-empty][hidden] {
+  display: none !important;
+}
+
+.egov-ext-open-law-spacer { width: 34px !important; }
+.egov-ext-open-law-row.is-history-row { background: rgba(255, 255, 255, 0.55) !important; }
+
+.egov-ext-open-law-current {
+  display: inline-block !important;
+  flex: 0 1 auto !important;
+  margin-left: 5px !important;
+  padding: 2px 7px !important;
+  border-radius: 10px !important;
+  background: #dbeafe !important;
+  color: #1d4ed8 !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  vertical-align: middle !important;
+}
+
 .egov-ext-toc-mode .egov-ext-dialog-body {
   min-height: 0 !important;
   overflow: hidden !important;
@@ -890,6 +963,7 @@ mark.egov-ext-mark-current {
 }
 
 .egov-ext-bookmark-help kbd,
+.egov-ext-open-law-history-toggle kbd,
 .egov-ext-bookmark-shortcut kbd {
   display: inline-flex !important;
   align-items: center !important;
@@ -1090,6 +1164,7 @@ mark.egov-ext-mark-current {
 .egov-ext-guide-tooltip {
   display: none !important;
   position: absolute !important;
+  z-index: 2147483647 !important;
   bottom: calc(100% + 12px) !important;
   right: 0 !important;
   box-sizing: border-box !important;
@@ -1109,7 +1184,7 @@ mark.egov-ext-mark-current {
   white-space: normal !important;
 }
 
-#egov-ext-guide.egov-ext-guide-open .egov-ext-guide-tooltip {
+.egov-ext-guide-tooltip:not([hidden]) {
   display: block !important;
 }
 
@@ -1905,7 +1980,57 @@ html.egov-ext-law-expanded footer.toolbar-main {
 footer.toolbar-main.egov-ext-footer-host {
   box-sizing: border-box;
   flex-wrap: wrap !important; gap: 8px !important; overflow: visible !important;
-  z-index: 2147483643 !important;
+  z-index: 2147483647 !important;
+}
+.egov-footer-menu { position: relative; flex: 0 0 auto; }
+.egov-footer-menu-toggle,
+footer.toolbar-main.egov-ext-footer-host .egov-footer-menu > .egov-footer-menu-toggle {
+  box-sizing: border-box !important; width: 34px; min-width: 34px; height: 32px !important;
+  padding: 0 !important; border: 1px solid transparent !important; border-radius: 6px !important;
+  background: transparent !important; color: #334155 !important; box-shadow: none !important;
+  font: 18px/1 sans-serif !important; cursor: pointer !important;
+}
+.egov-footer-menu-panel {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 2;
+  box-sizing: border-box; width: min(340px, calc(100vw - 24px));
+  max-height: calc(100dvh - 64px); overflow: auto;
+  padding: 16px !important;
+  border: 1px solid #94a3b8; border-radius: 8px; background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .2);
+}
+.egov-footer-menu-panel:focus { outline: none; }
+.egov-footer-menu-panel[hidden] { display: none !important; }
+.egov-footer-menu-toggle:hover,
+footer.toolbar-main.egov-ext-footer-host .egov-footer-menu > .egov-footer-menu-toggle:hover { border-color: #cbd5e1 !important; background: #e2e8f0 !important; }
+.egov-footer-menu-settings { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.egov-footer-menu-panel .egov-footer-menu-separator {
+  width: 100%; height: 0; margin: 3px 0; border: 0; border-top: 1px solid #e2e8f0;
+}
+.egov-footer-menu-download-separator:has(+ #egov-normal-redownload-button[hidden]) { display: none !important; }
+.egov-footer-menu-toggle:focus-visible { outline: 2px solid #1976d2 !important; outline-offset: 2px !important; }
+.egov-footer-menu-panel button,
+footer.toolbar-main.egov-ext-footer-host .egov-footer-menu .egov-footer-menu-panel button {
+  box-sizing: border-box !important; display: block; width: 100%; min-height: 34px !important;
+  height: auto !important; padding: 7px 10px !important; border: 0 !important; border-radius: 4px !important;
+  background: transparent !important; color: #1f2937 !important; font: 400 13px/1.4 sans-serif !important;
+  box-shadow: none !important; cursor: pointer !important; text-align: left; white-space: nowrap !important;
+}
+.egov-footer-menu-panel button:hover,
+footer.toolbar-main.egov-ext-footer-host .egov-footer-menu .egov-footer-menu-panel button:hover { background: #f1f5f9 !important; }
+.egov-footer-menu-panel button:focus-visible,
+footer.toolbar-main.egov-ext-footer-host .egov-footer-menu .egov-footer-menu-panel button:focus-visible { outline: 2px solid #1976d2 !important; outline-offset: -2px !important; }
+.egov-footer-menu-panel button[hidden] { display: none !important; }
+.egov-footer-menu-panel #egov-ext-guide { width: 100%; }
+.egov-footer-menu > .egov-ext-guide-tooltip {
+  position: fixed !important; left: 12px !important; right: auto !important; bottom: 48px !important;
+}
+.egov-footer-menu-panel > #egov-normal-cache-actions {
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  max-width: none; margin: 0;
+}
+.egov-footer-menu-panel > #egov-normal-cache-actions > *,
+.egov-footer-menu-panel > #egov-normal-cache-actions .egov-normal-cache-help-actions {
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
 }
 /* Comparison controls keep their native layout on a separate row. */
 footer.toolbar-main.toolbar-split.egov-ext-footer-host > .egov-normal-cache-status {
@@ -1914,12 +2039,12 @@ footer.toolbar-main.toolbar-split.egov-ext-footer-host > .egov-normal-cache-stat
 .egov-normal-cache-status {
   box-sizing: border-box;
   position: relative; flex: 1 1 480px; min-width: 0;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px;
   color: #334155; font: 12px/1.5 sans-serif;
 }
 .egov-normal-cache-date { text-align: left; }
 .egov-normal-cache-status.is-acquisition-hidden {
-  justify-content: flex-end !important;
+  justify-content: flex-start !important;
 }
 .egov-normal-cache-status.is-acquisition-hidden > .egov-normal-cache-actions {
   flex: 1 1 auto;
@@ -1933,7 +2058,7 @@ footer.toolbar-main.toolbar-split.egov-ext-footer-host > .egov-normal-cache-stat
 .egov-normal-cache-help-actions { display: flex; align-items: center; gap: 8px; }
 .egov-normal-cache-status[hidden] { display: none !important; }
 .egov-normal-cache-date[hidden], #egov-normal-redownload-button[hidden] { display: none !important; }
-footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton) {
+footer.toolbar-main.egov-ext-footer-host button.toolbarbutton:not(.egov-footer-menu-panel button) {
   box-sizing: border-box !important;
   min-height: 28px !important; height: auto !important; padding: 4px 10px !important;
   border: 1px solid #94a3b8 !important; border-radius: 5px !important;
@@ -1942,13 +2067,13 @@ footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, b
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12) !important;
   cursor: pointer !important; white-space: nowrap !important;
 }
-footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton):hover {
+footer.toolbar-main.egov-ext-footer-host button.toolbarbutton:not(.egov-footer-menu-panel button):hover {
   border-color: #64748b !important; background: #e2e8f0 !important;
 }
-footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton):active {
+footer.toolbar-main.egov-ext-footer-host button.toolbarbutton:not(.egov-footer-menu-panel button):active {
   background: #cbd5e1 !important; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.18) !important;
 }
-footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton):focus-visible {
+footer.toolbar-main.egov-ext-footer-host button.toolbarbutton:not(.egov-footer-menu-panel button):focus-visible {
   outline: 2px solid #1976d2 !important; outline-offset: 2px !important;
 }
 footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton):disabled {
@@ -1956,8 +2081,71 @@ footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, b
 }
 footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton).has-law-update {
   background: #b45309 !important; border-color: #92400e !important;
-  color: #fff !important; font-weight: 700 !important;
+  color: #fff !important; font-weight: 400 !important;
 }
 footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, button.toolbarbutton).has-law-update:hover {
   background: #92400e !important;
+}
+
+html.egov-reading-mode #rootbar { display: contents !important; }
+html.egov-reading-mode #rootbar > :not(#egov-ext-header-controls),
+html.egov-reading-mode #egov-ext-header-controls > :not(.egov-ext-header-toggle-button),
+html.egov-reading-mode :is(#titlebar, #revision > .revisionmeta, #provisionoptions) {
+  display: none !important;
+}
+/* Keep the controls above sticky headings but below dialogs and previews. */
+html.egov-reading-mode:not([data-egov-section-header-sticky-off]) .egov-ext-section-heading {
+  z-index: calc(var(--egov-ext-heading-layer) - 10) !important;
+}
+html.egov-reading-mode #egov-ext-header-controls {
+  position: fixed !important;
+  z-index: 2147483643 !important;
+  top: 12px;
+  right: 16px;
+  max-width: calc(100vw - 32px);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
+  opacity: .4;
+  transition: opacity .15s;
+}
+html.egov-reading-mode #egov-ext-header-controls:is(:hover, :has(:focus-visible)) { opacity: 1; }
+html.egov-reading-mode :is(#content, #sidebar, #revision) {
+  height: 100dvh !important;
+}
+html.egov-reading-mode #sidebar { top: 0 !important; }
+
+#egov-restore-view {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  padding: 8px 14px;
+  border: 1px solid #8796a8;
+  border-radius: 6px;
+  background: #000;
+  color: #fff;
+  font: 14px/1.5 sans-serif;
+  cursor: pointer;
+  opacity: .55;
+  transition: opacity .15s;
+}
+#egov-restore-view:is(:hover, :focus-visible) { opacity: 1; }
+
+html.egov-reading-mode footer.toolbar-main,
+html.egov-reading-mode #egov-normal-cache-status,
+html.egov-reading-mode .egov-footer-menu {
+  display: contents !important;
+}
+html.egov-reading-mode footer.toolbar-main > :not(#egov-normal-cache-status),
+html.egov-reading-mode #egov-normal-cache-status > :not(.egov-footer-menu),
+html.egov-reading-mode .egov-footer-menu > .egov-footer-menu-toggle {
+  display: none !important;
+}
+html.egov-reading-mode .egov-footer-menu-panel {
+  position: fixed;
+  max-height: calc(100dvh - 32px);
+  left: 16px;
+  bottom: 16px;
+  z-index: 2147483646;
 }

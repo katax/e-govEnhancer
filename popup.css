@@ -238,6 +238,24 @@ body.keyboard-nav-hide-cursor * {
   white-space: nowrap;
 }
 
+.hist-law-mode {
+  flex: 0 0 44px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.hist-law-mode.is-lite {
+  background: #dcfce7;
+  color: #166534;
+}
+
 .hist-meta {
   font-size: 11px;
   color: #999;
@@ -473,7 +491,7 @@ body.keyboard-nav-hide-cursor * {
   background: #fff3c4;
 }
 
-/* 通常モード用ガイドヒント */
+/* e-Govモード用ガイドヒント */
 .search-hint {
   font-size: 11px;
   color: #1565C0;
@@ -525,7 +543,7 @@ body.keyboard-nav-hide-cursor * {
 
 .mode-label-target {
   font-size: 11px;
-  color: #222;
+  color: inherit;
   font-weight: 500;
 }
 
@@ -534,7 +552,7 @@ body.keyboard-nav-hide-cursor * {
   background: none;
   border: 1px solid #ddd;
   border-radius: 5px;
-  width: 28px;
+  min-width: 28px;
   height: 24px;
   font-size: 11px;
   cursor: pointer;
@@ -542,8 +560,9 @@ body.keyboard-nav-hide-cursor * {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   flex-shrink: 0;
-  padding: 0;
+  padding: 0 8px;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 .mode0-nav-btn:hover {

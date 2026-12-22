@@ -1,6 +1,6 @@
 importScripts('shared/egov-shared.js', 'shared/normal-cache-fallback-background.js', 'shared/normal-response-cache-background.js',
   'shared/law-update-check.js', 'shared/law-update-check-background.js', 'shared/inyo-api-background.js',
-  'shared/local-references-background.js', 'shared/definition-cache-background.js');
+  'shared/local-references-background.js', 'shared/definition-cache-background.js', 'shared/court-rule-catalog.js');
 
 chrome.runtime.onStartup?.addListener(() => {
   chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }).catch(() => {});
@@ -1097,6 +1097,52 @@ if (GOOGLE_DRIVE_SYNC_AVAILABLE) chrome.runtime.onInstalled?.addListener(() => {
   restoreGoogleDriveSyncSchedule().catch(() => {});
 });
 
+// Serialize read-modify-write operations from the popup and all law tabs.
+let historyQueue = Promise.resolve();
+function updateLawHistory(item, operation) {
+  const task = historyQueue.then(async () => {
+    const lawId = String(item?.lawId || '').trim();
+    if (!lawId) throw new Error('Missing law ID');
+    const stored = await chrome.storage.local.get('openedLawHistory');
+    const history = Array.isArray(stored.openedLawHistory) ? stored.openedLawHistory : [];
+    const index = history.findIndex(entry => entry?.lawId === lawId);
+    const next = history.filter(entry => entry?.lawId !== lawId);
+    if (operation !== 'delete') {
+      const existing = history[index] || {};
+      const localRule = item.localRule || existing.localRule ||
+        globalThis.EgovCourtRuleCatalog?.rules?.find(rule => rule.id === lawId)?.slug || '';
+      const updated = {
+        ...existing, lawId, localRule,
+        mode: localRule || item.mode === 'lite' ? 'lite' : 'normal',
+        lawName: String(item.lawName || existing.lawName || lawId).trim(),
+        lawNum: String(item.lawNum || existing.lawNum || '').trim(),
+        lawType: String(item.lawType || existing.lawType || '').trim(),
+      };
+      next.splice(operation === 'record' && index >= 0 ? index : 0, 0, updated);
+    }
+    const limited = next.slice(0, 30);
+    if (JSON.stringify(history) !== JSON.stringify(limited)) {
+      await chrome.storage.local.set({ openedLawHistory: limited });
+    }
+  });
+  historyQueue = task.catch(() => {});
+  return task;
+}
+
+async function actOnLawTab(message, sender) {
+  const tab = await chrome.tabs.get(message.tabId);
+  if (!tab.url || tab.url !== message.expectedUrl || tab.pendingUrl ||
+      tab.windowId !== sender.tab?.windowId) return false;
+  const url = new URL(tab.url);
+  const normal = url.origin === 'https://laws.e-gov.go.jp' && /^\/law\/[^/]+/.test(url.pathname);
+  const lite = url.origin + url.pathname === chrome.runtime.getURL('viewer.html') &&
+    (url.searchParams.get('lawId') || url.searchParams.get('localRule'));
+  if (!normal && !lite) return false;
+  if (message.type === 'egov-close-open-law-tab') await chrome.tabs.remove(tab.id);
+  else await chrome.tabs.update(tab.id, { active: true });
+  return true;
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!GOOGLE_DRIVE_SYNC_AVAILABLE && [
     'egov-google-drive-favorites-enable',
@@ -1175,6 +1221,100 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'egov-open-law-reference-tab' && message.url) {
     chrome.tabs.create({ url: message.url, active: true })
       .then((tab) => sendResponse({ ok: true, tabId: tab?.id }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message?.type === 'egov-list-open-law-tabs') {
+    const windowId = Number.isInteger(_sender.tab?.windowId) ? _sender.tab.windowId : undefined;
+    chrome.tabs.query(windowId === undefined ? {} : { windowId }).then((tabs) => {
+      const openLaws = tabs.flatMap((tab) => {
+        if (!tab.id || !tab.url) return [];
+        let url;
+        try { url = new URL(tab.url); } catch { return []; }
+        let mode = '';
+        let lawId = '';
+        if (url.origin === 'https://laws.e-gov.go.jp' && /^\/law\/[^/?#]+/.test(url.pathname)) {
+          mode = 'e-Gov';
+          lawId = decodeURIComponent(url.pathname.match(/^\/law\/([^/?#]+)/)?.[1] || '');
+        } else if (url.href.startsWith(chrome.runtime.getURL('viewer.html'))) {
+          lawId = url.searchParams.get('lawId') || url.searchParams.get('localRule') || '';
+          if (lawId) mode = 'Lite';
+        }
+        if (!mode) return [];
+        return [{
+          id: tab.id,
+          url: tab.url,
+          title: (tab.title || '').trim() || lawId || '名称不明の法令',
+          mode,
+          lawId,
+          active: tab.active === true,
+          lastAccessed: tab.lastAccessed || 0,
+        }];
+      }).sort((left, right) => Number(left.active) - Number(right.active)
+        || right.lastAccessed - left.lastAccessed
+        || left.title.localeCompare(right.title, 'ja')
+        || left.mode.localeCompare(right.mode, 'ja'));
+      return chrome.storage.local.get(['openedLawHistory', 'liteModeDefault']).then((stored) => {
+        const localRules = new Map((globalThis.EgovCourtRuleCatalog?.rules || []).map((rule) => [rule.id, rule]));
+        const history = (Array.isArray(stored.openedLawHistory) ? stored.openedLawHistory : []).flatMap((item) => {
+          const lawId = String(item?.lawId || '').trim();
+          if (!lawId) return [];
+          const localRule = item.localRule || localRules.get(lawId)?.slug || '';
+          const mode = localRule ? 'lite' : (item.mode === 'lite' || item.mode === 'normal'
+            ? item.mode : (stored.liteModeDefault === true ? 'lite' : 'normal'));
+          return [{
+            lawId,
+            lawName: String(item.lawName || lawId),
+            lawNum: String(item.lawNum || ''),
+            lawType: String(item.lawType || ''),
+            mode,
+            localRule,
+          }];
+        });
+        sendResponse({ ok: true, tabs: openLaws, history });
+      });
+    }).catch(() => sendResponse({ ok: false, tabs: [] }));
+    return true;
+  }
+  if (['egov-focus-open-law-tab', 'egov-close-open-law-tab'].includes(message?.type) && Number.isInteger(message.tabId)) {
+    actOnLawTab(message, _sender).then(ok => sendResponse({ ok })).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message?.type === 'egov-open-law-history-item') {
+    const item = message.law && typeof message.law === 'object' ? message.law : {};
+    const lawId = String(item.lawId || '').trim();
+    if (!lawId) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const localRule = String(item.localRule || globalThis.EgovCourtRuleCatalog?.rules?.find((rule) => rule.id === lawId)?.slug || '');
+    const mode = localRule || item.mode === 'lite' ? 'lite' : 'normal';
+    const lawName = String(item.lawName || lawId).trim();
+    const lawNum = String(item.lawNum || '').trim();
+    const lawType = String(item.lawType || '').trim();
+    let url;
+    if (mode === 'lite') {
+      const params = new URLSearchParams();
+      if (localRule) params.set('localRule', localRule);
+      else {
+        params.set('lawId', lawId);
+        params.set('lawName', lawName);
+        params.set('sourceUrl', `https://laws.e-gov.go.jp/law/${encodeURIComponent(lawId)}`);
+      }
+      url = chrome.runtime.getURL(`viewer.html?${params.toString()}`);
+    } else {
+      url = `https://laws.e-gov.go.jp/law/${encodeURIComponent(lawId)}`;
+    }
+    chrome.tabs.create({ url, active: true }).then(async (tab) => {
+      await updateLawHistory({ lawId, lawName, lawNum, lawType, localRule, mode }, 'open')
+        .catch(error => console.warn('法令履歴の保存に失敗しました', error));
+      sendResponse({ ok: true, tabId: tab?.id, mode });
+    }).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message?.type === 'egov-record-open-law-mode' || message?.type === 'egov-delete-law-history') {
+    const operation = message.type === 'egov-delete-law-history' ? 'delete' : message.promote ? 'open' : 'record';
+    updateLawHistory(message.law, operation).then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
     return true;
   }

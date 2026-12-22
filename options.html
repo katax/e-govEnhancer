@@ -37,7 +37,7 @@
           <div class="setting-row">
             <label class="setting-label" for="liteModeDefaultToggle">
               <span class="setting-title">Liteモードをデフォルトにする</span>
-              <span class="setting-desc">ポップアップの検索結果・履歴・お気に入りから法令を開くとき、通常画面ではなくLiteモードを開きます。Ctrl+Enterでは設定と逆のモードで開きます。</span>
+              <span class="setting-desc">ポップアップの検索結果・履歴・お気に入りから法令を開くとき、e-Gov画面ではなくLiteモードを開きます。Ctrl+Enterでは設定と逆のモードで開きます。</span>
             </label>
             <label class="toggle-switch">
               <input type="checkbox" id="liteModeDefaultToggle">
@@ -47,7 +47,7 @@
 
           <div class="setting-row">
             <label class="setting-label" for="hideLawSidebarDefaultToggle">
-              <span class="setting-title">通常モードでサイドバーを非表示にする</span>
+              <span class="setting-title">e-Govモードでサイドバーを非表示にする</span>
               <span class="setting-desc">法令ページを開いたとき、左側の改正法一覧・目次を隠して本文エリアを全幅表示します。ページ上では w キーで表示を切り替えられます。</span>
             </label>
             <label class="toggle-switch">
@@ -57,9 +57,20 @@
           </div>
 
           <div class="setting-row">
+            <label class="setting-label" for="readingModeDefaultToggle">
+              <span class="setting-title">法令を全画面表示する</span>
+              <span class="setting-desc">法令ページを開いたとき、画面上部と下部の領域を非表示にして、本文エリアを最大表示します。ページ上では F キーで表示を切り替えられます。</span>
+            </label>
+            <label class="toggle-switch">
+              <input type="checkbox" id="readingModeDefaultToggle">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
             <label class="setting-label" for="sectionHeaderColorToggle">
               <span class="setting-title">セクションヘッダの色を変える</span>
-              <span class="setting-desc">通常・Liteモードの編・章などの見出しを濃いグレー背景に白文字で表示します。</span>
+              <span class="setting-desc">e-Gov・Liteモードの編・章などの見出しを濃いグレー背景に白文字で表示します。</span>
             </label>
             <label class="toggle-switch">
               <input type="checkbox" id="sectionHeaderColorToggle" checked>
@@ -70,7 +81,7 @@
           <div class="setting-row">
             <label class="setting-label" for="sectionHeaderStickyToggle">
               <span class="setting-title">セクションヘッダを画面上部で固定する</span>
-              <span class="setting-desc">通常・Liteモードで、スクロールしても現在の編・章などを画面上部に表示します。<br>
+              <span class="setting-desc">e-Gov・Liteモードで、スクロールしても現在の編・章などを画面上部に表示します。<br>
                 民法、会社法、金商法、地方自治法等の一部の法令では、固定できるのはLITEモード限定となります</span>
             </label>
             <label class="toggle-switch">
@@ -81,7 +92,7 @@
 
           <div class="setting-row">
             <label class="setting-label" for="normalResponseCacheFrequency">
-              <span class="setting-title">法令の自動再ダウンロード（通常・Lite共通）</span>
+              <span class="setting-title">法令の自動再ダウンロード（e-Gov・Lite共通）</span>
               <span class="setting-desc">初期値は「毎日」。法令を開くとき、前回のダウンロードから1日・7日・30日が経過していれば取り直します。「なし」では保存データを使い、法令画面のボタンで更新します。保存されていない法令は取得します。</span>
               <span class="setting-desc" id="normalResponseCacheFrequencyStatus" role="status" aria-live="polite"></span>
             </label>
@@ -95,8 +106,8 @@
           </div>
           <div class="setting-row">
             <label class="setting-label" for="normalResponseCacheCapacity">
-              <span class="setting-title">法令のローカル保存容量（通常・Lite共通）</span>
-              <span class="setting-desc" id="normalResponseCacheCapacityHelp">初期値は256MiB。新しいデータを保存するとき、容量を超える分を最終アクセスが古い順に削除します。容量を減らした場合も次の保存時に適用します。通常モードとLiteモードの合計容量です。</span>
+              <span class="setting-title">法令のローカル保存容量（e-Gov・Lite共通）</span>
+              <span class="setting-desc" id="normalResponseCacheCapacityHelp">初期値は256MiB。新しいデータを保存するとき、容量を超える分を最終アクセスが古い順に削除します。容量を減らした場合も次の保存時に適用します。e-GovモードとLiteモードの合計容量です。</span>
               <span class="setting-desc" id="normalResponseCacheCapacityStatus" role="status" aria-live="polite"></span>
             </label>
             <div class="cache-capacity-control">
@@ -380,7 +391,9 @@
             <tbody>
               <tr><td><kbd>0</kbd>〜<kbd>9</kbd></td><td>条文ジャンプ入力（<kbd>.</kbd>で項・号）</td></tr>
               <tr><td><kbd>h</kbd> / <kbd>l</kbd></td><td>条文ジャンプ履歴を前後に移動</td></tr>
-              <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>次 / 前の条文を画面上端に表示</td></tr>
+              <tr><td><kbd>F</kbd></td><td>全画面表示の切り替え</td></tr>
+              <tr><td><kbd>i</kbd></td><td>下部メニューを開閉（N/P または ↓/↑ で選択、Enterで実行）</td></tr>
+              <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>次/前の条文に移動</td></tr>
               <tr><td><kbd>d</kbd> / <kbd>u</kbd></td><td>下 / 上へ80%スクロール</td></tr>
               <tr><td><kbd>w</kbd></td><td>サイドバーを隠して本文を全幅表示 / 元に戻す</td></tr>
               <tr><td><kbd>s</kbd></td><td>ページ内検索ダイアログを開く（<kbd>Ctrl</kbd>+<kbd>Enter</kbd>で現在位置から検索）</td></tr>
@@ -396,7 +409,7 @@
               <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>ショートカット有効 / 無効を切り替える</td></tr>
               <tr><td><kbd>?</kbd></td><td>操作ガイドを表示</td></tr>
               <tr><td><kbd>Esc</kbd></td><td>ダイアログを閉じる</td></tr>
-              <tr><td><kbd>f</kbd></td><td>現在の法令をお気に入り登録 / 解除</td></tr>
+              <tr><td><kbd>Alt</kbd>+<kbd>F</kbd></td><td>現在の法令をお気に入り登録 / 解除</td></tr>
               <tr><td><kbd>a</kbd></td><td>条文リンクをコピー</td></tr>
               <tr><td><kbd>b</kbd></td><td>条文ブックマーク一覧を開く / 閉じる</td></tr>
               <tr><td><kbd>Space</kbd></td><td>現在位置の条文ブックマークを追加 / 削除</td></tr>

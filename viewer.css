@@ -156,7 +156,6 @@ body[data-normal-offline="true"] #law-content ._div_ItemSentence { display: bloc
   background: #e3f1ef;
 }
 
-#compare-mode-button.is-active,
 .viewer-toggle-button.is-active {
   border-color: #0d4f46;
   background: #146c5f;
@@ -188,7 +187,14 @@ body[data-normal-offline="true"] #law-content ._div_ItemSentence { display: bloc
   border-color: #ebc46b;
 }
 
+body:not([data-compare-mode="on"]):not([data-embedded="true"]):not([data-reference-body="true"]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
 .viewer-shell {
+  flex-grow: 1;
   width: 100%;
   margin: 0;
   padding: 22px;
@@ -1154,6 +1160,53 @@ body[data-paren-mode] .egov-lite-paren.is-hover {
   padding: 14px;
 }
 
+.lite-bookmark-content.lite-open-law-content {
+  align-items: center;
+  gap: 8px;
+  white-space: normal;
+}
+
+.lite-open-law-content .lite-bookmark-number { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.lite-open-law-mode {
+  flex: 0 0 44px;
+  box-sizing: border-box;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+}
+.lite-open-law-mode.is-lite { background: #dcfce7; color: #166534; }
+.lite-open-law-section { padding: 5px 12px; color: #475569; font-size: 12px; font-weight: 700; }
+.lite-open-law-section.is-history { margin-top: 16px; padding-top: 12px; border-top: 1px solid rgba(100, 116, 139, 0.28); }
+.lite-open-law-history-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.lite-open-laws-overlay [data-open-law-history-empty][hidden] { display: none; }
+.lite-open-law-spacer { width: 34px; }
+.lite-open-law-row.is-history-row { background: rgba(255, 255, 255, 0.55); }
+.lite-open-law-current {
+  display: inline-block;
+  flex: 0 1 auto;
+  margin-left: 5px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
 .lite-bookmark-overlay {
   align-items: center;
   padding-top: 0;
@@ -1199,6 +1252,7 @@ body[data-paren-mode] .egov-lite-paren.is-hover {
 }
 
 .lite-bookmark-help kbd,
+.lite-open-law-history-toggle kbd,
 .lite-bookmark-shortcut kbd {
   display: inline-flex;
   align-items: center;
@@ -1890,7 +1944,7 @@ body[data-paren-mode] .egov-lite-paren.is-hover {
 .viewer-cache-status {
   position: sticky;
   bottom: 0;
-  z-index: 20;
+  z-index: 60; /* Keep the footer menu above sticky law headings (up to 50). */
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1912,19 +1966,90 @@ body[data-paren-mode] .egov-lite-paren.is-hover {
   gap: 8px;
   margin-left: auto;
 }
-.viewer-cache-status button {
-  padding: 4px 10px;
-  border: 1px solid #9aa7b3;
-  border-radius: 5px;
-  background: #fff;
-  color: var(--text);
-  cursor: pointer;
+.viewer-footer-menu { position: relative; flex: 0 0 auto; }
+.viewer-footer-menu-toggle {
+  width: 36px; height: 32px; padding: 0 !important; border: 1px solid transparent !important;
+  border-radius: 6px; background: transparent !important; color: #334155; box-shadow: none !important;
+  font-size: 18px !important; line-height: 1; cursor: pointer;
 }
-.viewer-cache-status button:hover { background: #eef3f6; }
-.viewer-cache-status button.has-law-update {
-  background: #b45309;
-  border-color: #92400e;
+.viewer-footer-menu-toggle:hover { border-color: #cbd5e1 !important; background: #eef3f6 !important; }
+.viewer-footer-menu-toggle:focus-visible { outline: 2px solid #1976d2; outline-offset: 2px; }
+.viewer-footer-menu-panel {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 2;
+  box-sizing: border-box; width: min(340px, calc(100vw - 24px));
+  max-height: calc(100dvh - 64px); overflow: auto;
+  padding: 16px !important;
+  border: 1px solid #9aa7b3; border-radius: 8px; background: var(--paper);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .2);
+}
+.viewer-footer-menu-panel:focus { outline: none; }
+.viewer-footer-menu-panel[hidden] { display: none !important; }
+.viewer-footer-menu-panel > .viewer-footer-actions {
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  width: 100%; margin: 0;
+}
+.viewer-footer-menu-panel button {
+  box-sizing: border-box; width: 100%; min-height: 34px; padding: 7px 10px;
+  border: 0; border-radius: 4px; background: transparent; color: var(--text);
+  box-shadow: none; font-size: 13px; font-weight: 400; text-align: left; white-space: nowrap; cursor: pointer;
+}
+.viewer-footer-menu-panel button:hover { background: #eef3f6; }
+.viewer-footer-menu-panel button:focus-visible { outline: 2px solid #1976d2; outline-offset: -2px; }
+.viewer-footer-menu-panel button[hidden] { display: none; }
+.viewer-footer-menu-settings { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.viewer-footer-menu-separator {
+  width: 100%; height: 0; margin: 3px 0; border: 0; border-top: 1px solid #e2e8f0;
+}
+.viewer-footer-menu-download-separator:has(+ #lite-redownload-button[hidden]) { display: none; }
+.viewer-footer-menu-panel #compare-mode-button.is-active { color: #146c5f; }
+.viewer-footer-menu-panel button.has-law-update { color: #b45309; }
+
+html.egov-reading-mode body:not([data-embedded="true"]):not([data-reference-body="true"]) .viewer-header {
+  display: contents;
+}
+html.egov-reading-mode .viewer-title-block,
+html.egov-reading-mode .viewer-actions > :not(.viewer-toggle-button) { display: none !important; }
+html.egov-reading-mode .viewer-header .viewer-actions {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 100;
+  max-width: calc(100vw - 32px);
+  justify-content: flex-end;
+  opacity: .4;
+  transition: opacity .15s;
+}
+html.egov-reading-mode .viewer-header .viewer-actions:is(:hover, :has(:focus-visible)) { opacity: 1; }
+
+#egov-restore-view {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  padding: 8px 14px;
+  border: 1px solid #8796a8;
+  border-radius: 6px;
+  background: #000;
   color: #fff;
-  font-weight: 700;
+  font: 14px/1.5 sans-serif;
+  cursor: pointer;
+  opacity: .55;
+  transition: opacity .15s;
 }
-.viewer-cache-status button.has-law-update:hover { background: #92400e; }
+#egov-restore-view:is(:hover, :focus-visible) { opacity: 1; }
+
+html.egov-reading-mode .viewer-cache-status,
+html.egov-reading-mode .viewer-footer-menu {
+  display: contents !important;
+}
+html.egov-reading-mode .viewer-cache-status > :not(.viewer-footer-menu),
+html.egov-reading-mode .viewer-footer-menu-toggle {
+  display: none !important;
+}
+html.egov-reading-mode .viewer-footer-menu-panel {
+  position: fixed;
+  max-height: calc(100dvh - 32px);
+  left: 16px;
+  bottom: 16px;
+  z-index: 2147483646;
+}

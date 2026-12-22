@@ -153,6 +153,7 @@
   let parenthesesWrapped = false;
   let selectedProvisionEl = null;
   let scrollBehavior = 'instant';
+  let liteScrollController = null;
   let compareMode = false;
   let focusedPane = 'left';
   let compareResults = [];
@@ -213,7 +214,12 @@
   titleEl.textContent = fallbackLawName;
   document.body.dataset.fontSize = '2';
   document.body.dataset.contentWidth = 'full';
-  if (embeddedMode) document.body.dataset.embedded = 'true';
+  if (embeddedMode) {
+    document.body.dataset.embedded = 'true';
+    if (window.frameElement && parent.document.documentElement.classList.contains('egov-reading-mode')) {
+      document.documentElement.classList.add('egov-reading-mode');
+    }
+  }
   if (normalCacheUrl) {
     document.body.dataset.normalOffline = 'true';
     const notice = document.getElementById('normal-cache-fallback-notice');
@@ -256,6 +262,7 @@
       ? '法令内リンクをスクロールで移動にする（Ctrlで一時的に切り替える）'
       : '法令内リンクをポップアップで表示する（Ctrlで一時的に切り替える）';
     lawRefModeButton.setAttribute('aria-label', lawRefModeButton.title);
+    syncLiteFooterToggleMenuItems();
   }
 
   function toggleLawRefPageMode() {
@@ -279,6 +286,59 @@
       `${liteDefTooltipEnabled ? '定義参照を無効化' : '定義参照を有効化'}（ALT+D）`
     );
     updateLawRefModeButton();
+  }
+
+  const LITE_FOOTER_TOGGLE_MENU_ITEMS = [
+    { id: 'paren-mode-button', label: 'かっこ表示抑制', shortcut: 'g / Shift+G' },
+    { id: 'external-references-button', label: '逆リンク', shortcut: 'e' },
+    { id: 'definition-links-button', label: '定義参照', shortcut: 'Alt+D' },
+    { id: 'highlight-list-button', label: 'メモ', shortcut: 'Alt+M' },
+    { id: 'law-ref-mode-button', label: 'リンクの開き方', shortcut: '' },
+  ];
+
+  function syncLiteFooterToggleMenuItems() {
+    const group = document.querySelector('.viewer-footer-menu-settings');
+    if (!group || group.parentElement.hidden) return;
+    app.syncReadingModeMenuItem(group);
+    for (const config of LITE_FOOTER_TOGGLE_MENU_ITEMS) {
+      const source = document.getElementById(config.id);
+      const item = group.querySelector(`[data-toggle-target="${config.id}"]`);
+      if (!source || !item) continue;
+      const active = config.id === 'paren-mode-button'
+        ? !!document.body.dataset.parenMode
+        : source.getAttribute('aria-pressed') === 'true';
+      const action = config.id === 'law-ref-mode-button'
+        ? (isLawRefScrollMode() ? 'リンクの開き方をポップアップにする' : 'ページ内リンクをスクロール移動にする')
+        : `${config.label}を${active ? '無効' : '有効'}にする`;
+      const label = `${action}${config.shortcut ? `（${config.shortcut}）` : ''}`;
+      if (item.textContent !== label) {
+        item.textContent = label;
+        item.title = label;
+      }
+      if (item.disabled !== source.disabled) item.disabled = source.disabled;
+    }
+  }
+
+  function ensureLiteFooterToggleMenuItems() {
+    const panel = document.querySelector('.viewer-footer-menu-panel');
+    if (!panel || panel.querySelector('.viewer-footer-menu-settings')) return;
+    const group = document.createElement('div');
+    group.className = 'viewer-footer-menu-settings';
+    for (const config of LITE_FOOTER_TOGGLE_MENU_ITEMS) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.dataset.toggleTarget = config.id;
+      item.addEventListener('click', () => {
+        if (config.id === 'paren-mode-button' && document.body.dataset.parenMode === 'flat') {
+          toggleParenMode('flat');
+        } else {
+          document.getElementById(config.id)?.click();
+        }
+      });
+      group.append(item);
+    }
+    panel.prepend(group);
+    syncLiteFooterToggleMenuItems();
   }
 
   function applyFontSize(value) {
@@ -342,6 +402,7 @@
       ? 'ハイライト・メモを一時的に無効化（ALT+M）'
       : 'ハイライト・メモを有効化（ALT+M）';
     highlightListButton.setAttribute('aria-label', highlightListButton.title);
+    syncLiteFooterToggleMenuItems();
   }
 
   function setTextHighlightsEnabled(enabled, { notify = true } = {}) {
@@ -367,6 +428,54 @@
   favoriteButton.addEventListener('click', () => toggleFavorite());
   shortcutButton.addEventListener('click', () => showShortcutDialog());
   document.getElementById('options-button').addEventListener('click', () => chrome.runtime.openOptionsPage());
+  const liteFooter = document.getElementById('lite-cache-status');
+  const liteFooterActions = liteFooter?.querySelector('.viewer-footer-actions');
+  if (liteFooter && liteFooterActions) {
+    const menu = document.createElement('div');
+    menu.className = 'viewer-footer-menu';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'viewer-footer-menu-toggle';
+    toggle.textContent = '☰';
+    toggle.title = 'ツールバー';
+    toggle.setAttribute('aria-label', 'ツールバーを開く');
+    toggle.setAttribute('aria-expanded', 'false');
+    const panel = document.createElement('div');
+    panel.className = 'viewer-footer-menu-panel';
+    panel.hidden = true;
+    panel.setAttribute('aria-label', 'ツールバー');
+    const setMenuOpen = (open) => {
+      panel.hidden = !open;
+      if (open) syncLiteFooterToggleMenuItems();
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      toggle.setAttribute('aria-label', panel.hidden ? 'ツールバーを開く' : 'ツールバーを閉じる');
+    };
+    toggle.addEventListener('click', () => {
+      setMenuOpen(panel.hidden);
+    });
+    panel.addEventListener('click', event => {
+      const item = event.target.closest?.('button');
+      if (!item || item.disabled) return;
+      setMenuOpen(false);
+      toggle.focus();
+    }, true);
+    document.addEventListener('pointerdown', event => {
+      if (!panel.hidden && !menu.contains(event.target)) {
+        setMenuOpen(false);
+      }
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !panel.hidden) {
+        setMenuOpen(false);
+        toggle.focus();
+      }
+    });
+    panel.append(liteFooterActions);
+    document.getElementById('lite-footer-manual-button')?.addEventListener('click', openManualPageFromGuide);
+    menu.append(toggle, panel);
+    liteFooter.prepend(menu);
+    ensureLiteFooterToggleMenuItems();
+  }
   revisionSelect.addEventListener('change', () => {
     const revisionId = revisionSelect.value;
     if (!revisionId || revisionId === currentRevisionId) return;
@@ -381,6 +490,7 @@
     'scrollBehavior',
     'sectionHeaderColorEnabled',
     'sectionHeaderStickyEnabled',
+    'readingModeDefault',
     LITE_FONT_SIZE_KEY,
     LITE_CONTENT_WIDTH_KEY,
     'lawRefClickEnabled',
@@ -405,6 +515,9 @@
     externalReferencesAutoEnable = stored[EXTERNAL_REFERENCES_AUTO_ENABLE_KEY] === true;
     articleBookmarksCache = normalizeArticleBookmarks(stored[ARTICLE_BOOKMARKS_STORAGE_KEY]);
     articleBookmarksLoaded = true;
+    if (stored.readingModeDefault === true && !document.documentElement.classList.contains('egov-reading-mode')) {
+      app.toggleReadingMode();
+    }
     if (articleElementsCache.length) renderLiteArticleBookmarkGutters();
     syncViewerToggleButtons();
   }).catch(() => {});
@@ -1603,6 +1716,7 @@
   }
 
   function renderLaw(law, doc) {
+    cancelLiteScrollCorrection();
     clearLiteDefinitionTooltips();
     const body = law.querySelector('LawBody') || law;
     lawTitleText = getNodeText(firstChildOfTag(body, 'LawTitle')) || fallbackLawName;
@@ -1616,6 +1730,12 @@
     titleEl.innerHTML = `${escapeHtml(lawTitleText)}${lawNumText ? `<span class="viewer-law-num">${escapeHtml(lawNumText)}</span>` : ''}`;
     document.title = lawTitleText;
     metaEl.textContent = lawNumText;
+    if (!embeddedMode && lawId) {
+      chrome.runtime.sendMessage({
+        type: 'egov-record-open-law-mode',
+        law: { lawId, lawName: lawTitleText, lawNum: lawNumText, localRule: localRule?.slug || '', mode: 'lite' },
+      }).catch(() => {});
+    }
     contentEl.innerHTML = content || '<p class="viewer-error">表示できる条文が見つかりませんでした。</p>';
     syncLawHeadingStickyOffsets();
     resetLiteArticleBookmarkGutters();
@@ -1850,6 +1970,7 @@
   }
 
   async function loadLaw() {
+    cancelLiteScrollCorrection();
     const generation = ++lawLoadGeneration;
     resetLiteArticleBookmarkGutters();
     referenceLawContext = null;
@@ -1871,7 +1992,7 @@
       if (normalCacheUrl) {
         const result = await chrome.runtime.sendMessage({type:'egov-read-normal-offline',url:normalCacheUrl});
         if (generation !== lawLoadGeneration) return;
-        if (!result?.ok || result.record?.lawId !== lawId) throw new Error('この法令の通常モードの保存済み本文が見つかりません');
+        if (!result?.ok || result.record?.lawId !== lawId) throw new Error('この法令のe-Govモードの保存済み本文が見つかりません');
         const record=result.record;
         if(record.kind==='json')renderLawXml(globalThis.EgovNormalCacheReader.xml(record));
         else {
@@ -1885,7 +2006,7 @@
         if (record.used?.length) {
           void chrome.runtime.sendMessage({type:'egov-normal-offline-displayed', used:record.used}).catch(() => {});
         }
-        revisionSelect.innerHTML='<option>通常モードの保存済み本文</option>';
+        revisionSelect.innerHTML='<option>e-Govモードの保存済み本文</option>';
         revisionSelect.disabled=true;
         document.getElementById('lite-cache-date').textContent='保存版・最新性未確認　法令ファイル取得日時：'+new Date(record.downloadedAt).toLocaleString('ja-JP');
         document.getElementById('lite-redownload-button').textContent='e-Govで再接続';
@@ -2013,6 +2134,73 @@
     articleBookmarkGuttersDirty = false;
     articleBookmarkGutterSignature = getArticleBookmarkGutterSignature(articleBookmarksCache);
     renderLiteArticleBookmarkGutters();
+  }
+
+  let loadingOpenLaws = false;
+  async function showOpenLawTabsDialog(previous = null, historyExpanded = false) {
+    if (loadingOpenLaws || activeDialog !== previous) return;
+    loadingOpenLaws = true;
+    let result;
+    try { result = await chrome.runtime.sendMessage({ type: 'egov-list-open-law-tabs' }); } catch {}
+    loadingOpenLaws = false;
+    if (activeDialog !== previous) return;
+    if (!result?.ok) {
+      showToast('法令一覧を取得できませんでした');
+      return;
+    }
+    if (previous) closeDialog();
+    const tabs = result.tabs || [];
+    const history = result.history || [];
+    const rows = [
+      ...tabs.map((tab) => ({ ...tab, rowKind: 'open' })),
+      ...history.map((item) => ({ ...item, title: item.lawName || item.lawId, active: false, rowKind: 'history' })),
+    ];
+    const multiStrokeHelp = rows.length > 0 ? '、<kbd>Backspace</kbd>で最後の入力を取消' : '';
+    const dialog = createDialog('開いている法令を一覧表示', { wide: true });
+    activeDialog.classList.add('lite-bookmark-overlay', 'lite-open-laws-overlay');
+    dialog.classList.add('lite-bookmark-dialog');
+    const headerTitle = dialog.querySelector('.lite-dialog-header > div');
+    headerTitle.innerHTML = `開いている法令を一覧表示（${tabs.length}）<div class="lite-bookmark-key-status" aria-live="polite" hidden></div>`;
+    const body = dialog.querySelector('.lite-dialog-body');
+    body.classList.add('lite-bookmark-dialog-body');
+    body.innerHTML = `
+      <div class="lite-bookmark-help"><kbd>ASDFJKL</kbd>で選択・移動、<kbd>n</kbd>/<kbd>p</kbd>で移動、<kbd>Enter</kbd>で移動／履歴から新規タブ、<kbd>Space</kbd>で開いているタブを閉じる${multiStrokeHelp}、<kbd>Esc</kbd>で閉じる</div>
+      <div class="lite-bookmark-list" role="listbox" tabindex="0">
+        ${tabs.length ? '<div class="lite-open-law-section">開いている法令</div>' : ''}
+        ${tabs.map((tab, index) => `
+          <div class="lite-bookmark-row lite-open-law-row" role="option" data-index="${index}" data-row-kind="open">
+            <div class="lite-bookmark-shortcut" data-open-law-shortcut></div>
+            <div class="lite-bookmark-content lite-open-law-content">
+              <span class="lite-open-law-mode${tab.mode === 'Lite' ? ' is-lite' : ''}">${escapeHtml(tab.mode)}</span>
+              <span class="lite-bookmark-number">${escapeHtml(tab.title)}</span>
+              ${tab.active ? '<span class="lite-open-law-current">現在表示しているタブ</span>' : ''}
+            </div>
+            <button type="button" class="lite-bookmark-delete" data-index="${index}" aria-label="タブを閉じる" title="タブを閉じる">×</button>
+          </div>
+        `).join('')}
+        <div class="lite-open-law-section is-history">開いた法令履歴 <button type="button" class="lite-open-law-history-toggle" data-open-law-history-toggle aria-expanded="false">（<kbd>；</kbd>で<span data-open-law-history-action>表示する</span>）</button></div>
+        ${history.length ? history.map((item, historyIndex) => {
+          const index = tabs.length + historyIndex;
+          const isLite = item.mode === 'lite';
+          return `
+            <div class="lite-bookmark-row lite-open-law-row is-history-row" role="option" data-index="${index}" data-row-kind="history" hidden>
+              <div class="lite-bookmark-shortcut" data-open-law-shortcut></div>
+              <div class="lite-bookmark-content lite-open-law-content">
+                <span class="lite-open-law-mode${isLite ? ' is-lite' : ''}">${isLite ? 'Lite' : 'e-Gov'}</span>
+                <span class="lite-bookmark-number">${escapeHtml(item.lawName || item.lawId)}</span>
+              </div>
+              <span class="lite-open-law-spacer" aria-hidden="true"></span>
+            </div>`;
+        }).join('') : '<div class="lite-bookmark-empty" data-open-law-history-empty hidden>開いた法令の履歴はありません。</div>'}
+      </div>`;
+    const list = body.querySelector('.lite-bookmark-list');
+    const status = dialog.querySelector('.lite-bookmark-key-status');
+    const rowElements = Array.from(dialog.querySelectorAll('.lite-open-law-row'));
+    app.bindOpenLawList({
+      dialog, list, status, rowElements, rows, historyExpanded,
+      shortcutKeys: BOOKMARK_SHORTCUT_KEYS, notify: showToast, closeDialog,
+      reload: (expanded) => showOpenLawTabsDialog(activeDialog, expanded),
+    });
   }
 
   const persistentToast = new Map();
@@ -2171,6 +2359,7 @@
 
   function toggleCompareMode(force) {
     if (normalCacheUrl) return;
+    cancelLiteScrollCorrection();
     compareMode = typeof force === 'boolean' ? force : !compareMode;
     document.body.dataset.compareMode = compareMode ? 'on' : 'off';
     syncLawHeadingStickyOffsets();
@@ -3326,24 +3515,173 @@
     }, 300);
   }
 
+  function cancelLiteScrollCorrection() {
+    liteScrollController?.abort();
+  }
+
+  function getLiteScrollGeometry(pane) {
+    return {
+      scroller: pane || document.scrollingElement,
+      viewportTop: pane ? pane.getBoundingClientRect().top + pane.clientTop : 0,
+      viewportHeight: pane ? pane.clientHeight : window.innerHeight,
+    };
+  }
+
+  // Offscreen articles initially use an estimated height. Recalculate the
+  // destination after rendering, while keeping the original logical target.
+  function scrollLitePosition(getTop, {
+    pane = null, behavior = scrollBehavior, valid = () => true,
+    article = null, articleIndex = -1,
+  } = {}) {
+    cancelLiteScrollCorrection();
+    if (!article) app.interruptArticleScroll();
+    const controller = new AbortController();
+    liteScrollController = controller;
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    const eventTarget = pane || document;
+    let frame;
+    let timer;
+    let checks = 0;
+    let stable = 0;
+
+    function measureDestination() {
+      if (!valid() || (pane && !pane.isConnected)) return null;
+      const geometry = getLiteScrollGeometry(pane);
+      const top = getTop(geometry);
+      if (!Number.isFinite(top)) return null;
+      const { scroller } = geometry;
+      const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      return { scroller, top: Math.max(0, Math.min(top, limit)) };
+    }
+
+    function move(top, motion) {
+      if (article) app.scrollArticleTo(article, pane, top, motion, articleIndex);
+      else (pane || window).scrollTo({ top, behavior: motion });
+    }
+
+    function check() {
+      if (signal.aborted) return;
+      const destination = measureDestination();
+      if (!destination) return stop();
+      checks += 1;
+      if (Math.abs(destination.scroller.scrollTop - destination.top) > 1) {
+        stable = 0;
+        move(destination.top, 'instant');
+      } else {
+        stable += 1;
+      }
+      // Allow several rendering frames even when the first measurement agrees
+      // with the estimate, and stop at a clamped document boundary as well.
+      if (checks >= 18 || (checks >= 6 && stable >= 3)) {
+        if (article) move(destination.top, 'instant');
+        return stop();
+      }
+      frame = requestAnimationFrame(check);
+    }
+
+    function beginChecks() {
+      clearTimeout(timer);
+      eventTarget.removeEventListener('scrollend', beginChecks);
+      frame = requestAnimationFrame(check);
+    }
+
+    signal.addEventListener('abort', () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      if (liteScrollController === controller) liteScrollController = null;
+    }, { once: true });
+    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      window.addEventListener(type, stop, { capture: true, passive: true, signal });
+    }
+
+    const destination = measureDestination();
+    if (!destination) return stop();
+    if (behavior === 'smooth' && Math.abs(destination.scroller.scrollTop - destination.top) > 1) {
+      eventTarget.addEventListener('scrollend', beginChecks, { once: true, signal });
+      timer = setTimeout(beginChecks, 1500);
+    } else {
+      beginChecks();
+    }
+    move(destination.top, behavior);
+    return controller;
+  }
+
+  function scrollLiteElement(target, getOffset, options = {}) {
+    if (!target?.isConnected) return;
+    const pane = compareMode && leftPaneEl.contains(target) ? leftPaneEl : null;
+    scrollLitePosition((geometry) => {
+      const rect = target.getBoundingClientRect();
+      return geometry.scroller.scrollTop + rect.top - geometry.viewportTop - getOffset(rect, geometry);
+    }, { pane, valid: () => target.isConnected, ...options });
+  }
+
+  function scrollLiteAbsolutePosition(top, pane = null, behavior = scrollBehavior) {
+    const geometry = getLiteScrollGeometry(pane);
+    const { scroller, viewportTop, viewportHeight } = geometry;
+    const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    if (top <= 0 || top >= limit) {
+      scrollLitePosition(() => top, { pane, behavior });
+      return;
+    }
+    const destination = top;
+    const delta = destination - scroller.scrollTop;
+    const article = articleAtClientY(articleElementsCache, viewportTop + delta + viewportHeight * app.ARTICLE_SCROLL_RATIO);
+    if (article?.isConnected) {
+      const offset = article.getBoundingClientRect().top - viewportTop - delta;
+      scrollLiteElement(article, () => offset, { pane, behavior });
+    } else {
+      scrollLitePosition(() => top, { pane, behavior });
+    }
+  }
+
   function getCurrentJumpReturnPosition() {
+    const pane = compareMode ? leftPaneEl : null;
+    const geometry = getLiteScrollGeometry(pane);
+    const article = geometry.scroller.scrollTop > 1
+      ? articleAtClientY(articleElementsCache, geometry.viewportTop) : null;
     return {
       windowTop: window.scrollY,
       leftTop: leftPaneEl?.scrollTop || 0,
       rightTop: rightPaneEl?.scrollTop || 0,
+      article,
+      articleOffset: article ? article.getBoundingClientRect().top - geometry.viewportTop : 0,
       guide: formatJumpReturnArticleGuide(),
     };
   }
 
   function scrollToJumpReturnPosition(position) {
     if (!position) return;
+    if (position.article?.isConnected) {
+      scrollLiteElement(position.article, () => position.articleOffset);
+      if (compareMode) rightPaneEl?.scrollTo({ top: Math.max(0, position.rightTop || 0), behavior: scrollBehavior });
+      return;
+    }
     if (compareMode) {
-      leftPaneEl?.scrollTo({ top: Math.max(0, position.leftTop || 0), behavior: scrollBehavior });
+      scrollLiteAbsolutePosition(position.leftTop || 0, leftPaneEl);
       rightPaneEl?.scrollTo({ top: Math.max(0, position.rightTop || 0), behavior: scrollBehavior });
       return;
     }
-    window.scrollTo({ top: Math.max(0, position.windowTop || 0), behavior: scrollBehavior });
+    scrollLiteAbsolutePosition(position.windowTop || 0);
   }
+
+  let readingModeScrollAnchor = null;
+  document.addEventListener('egov-reading-mode-before-change', (event) => {
+    cancelLiteScrollCorrection();
+    const pane = compareMode ? leftPaneEl : null;
+    const geometry = getLiteScrollGeometry(pane);
+    const article = articleAtClientY(articleElementsCache, geometry.viewportTop);
+    if (geometry.scroller.scrollTop <= 1 || !article?.isConnected) return;
+    readingModeScrollAnchor = { article, offset: article.getBoundingClientRect().top - geometry.viewportTop };
+    event.preventDefault();
+  });
+  document.addEventListener('egov-reading-mode-after-change', () => {
+    const anchor = readingModeScrollAnchor;
+    readingModeScrollAnchor = null;
+    if (anchor?.article.isConnected) {
+      scrollLiteElement(anchor.article, () => anchor.offset, { behavior: 'instant' });
+    }
+  });
 
   function hideJumpReturnButton() {
     clearTimeout(jumpReturnButtonTimer);
@@ -3368,53 +3706,36 @@
 
   function scrollToElement(el, block = 'start') {
     if (!el) return;
-    if (compareMode && leftPaneEl.contains(el)) {
-      const rootRect = leftPaneEl.getBoundingClientRect();
-      const elRect = el.getBoundingClientRect();
-      const offset = block === 'center'
-        ? (leftPaneEl.clientHeight - elRect.height) / 2
-        : 120;
-      leftPaneEl.scrollTo({
-        top: Math.max(0, leftPaneEl.scrollTop + elRect.top - rootRect.top - offset),
-        behavior: scrollBehavior,
-      });
-      return;
-    }
-    el.scrollIntoView({ behavior: scrollBehavior, block });
-  }
-
-  function scrollToProvisionJumpTarget(target) {
-    const pane = compareMode && leftPaneEl.contains(target) ? leftPaneEl : null;
-    const viewportHeight = pane ? pane.clientHeight : window.innerHeight;
-    const viewportTop = pane ? pane.getBoundingClientRect().top + pane.clientTop : 0;
-    let coveredHeight = pane ? 0 : (document.querySelector('.viewer-header')?.getBoundingClientRect().height ?? 0);
-
-    if (!document.documentElement.hasAttribute('data-egov-section-header-sticky-off')) {
-      for (let ancestor = target.parentElement; ancestor && ancestor !== contentEl; ancestor = ancestor.parentElement) {
-        const heading = ancestor.querySelector(':scope > .law-sticky-heading');
-        if (heading) coveredHeight += heading.getBoundingClientRect().height;
+    scrollLiteElement(el, (rect, geometry) => {
+      if (compareMode && leftPaneEl.contains(el)) {
+        return block === 'center' ? (geometry.viewportHeight - rect.height) / 2 : 120;
       }
-    }
-
-    const offset = Math.max(viewportHeight * 0.25, coveredHeight + 8);
-    const scrollTop = pane ? pane.scrollTop : window.scrollY;
-    const top = target.getBoundingClientRect().top - viewportTop + scrollTop - offset;
-    (pane ?? window).scrollTo({ top: Math.max(0, top), behavior: scrollBehavior });
+      const style = getComputedStyle(el);
+      const marginTop = parseFloat(style.scrollMarginTop) || 0;
+      const marginBottom = parseFloat(style.scrollMarginBottom) || 0;
+      return block === 'center'
+        ? (geometry.viewportHeight - rect.height + marginTop - marginBottom) / 2
+        : marginTop;
+    });
   }
 
-  function getLiteFavoriteScrollTarget() {
-    return compareMode ? leftPaneEl : window;
+  function scrollToProvisionJumpTarget(target, articleIndex = -1) {
+    scrollLiteElement(target, (_rect, geometry) => {
+      let coveredHeight = compareMode ? 0 : (document.querySelector('.viewer-header')?.getBoundingClientRect().height ?? 0);
+      if (!document.documentElement.hasAttribute('data-egov-section-header-sticky-off')) {
+        for (let ancestor = target.parentElement; ancestor && ancestor !== contentEl; ancestor = ancestor.parentElement) {
+          const heading = ancestor.querySelector(':scope > .law-sticky-heading');
+          if (heading) coveredHeight += heading.getBoundingClientRect().height;
+        }
+      }
+      return Math.max(geometry.viewportHeight * app.ARTICLE_SCROLL_RATIO, coveredHeight + 8);
+    }, { article: target, articleIndex });
   }
 
   function getCurrentLiteFavoriteLocation() {
-    const articles = articleElementsCache.filter((article) => article.isConnected);
-    if (!articles.length) return null;
     const viewportTop = compareMode ? leftPaneEl.getBoundingClientRect().top : 0;
-    let current = articles[0];
-    for (const article of articles) {
-      if (article.getBoundingClientRect().top > viewportTop + 1) break;
-      current = article;
-    }
+    const current = articleAtClientY(articleElementsCache, viewportTop + 1);
+    if (!current?.isConnected) return null;
     const article = current.dataset.articleNum || '';
     if (!article) return null;
     const scope = current.dataset.referenceScope || '';
@@ -3428,15 +3749,7 @@
     const target = findJumpTarget(articleKey);
     if (!(target instanceof Element)) return false;
     const normalizedOffset = Math.max(0, Math.min(1, Number(offset) || 0));
-    const rect = target.getBoundingClientRect();
-    if (compareMode) {
-      const paneRect = leftPaneEl.getBoundingClientRect();
-      const top = rect.top - paneRect.top + leftPaneEl.scrollTop + rect.height * normalizedOffset;
-      leftPaneEl.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
-    } else {
-      const top = rect.top + window.scrollY + rect.height * normalizedOffset;
-      window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
-    }
+    scrollLiteElement(target, rect => -rect.height * normalizedOffset, { behavior: 'instant' });
     return true;
   }
 
@@ -3496,10 +3809,7 @@
       return true;
     }
     if (typeof favorite.lastScrollTop === 'number') {
-      getLiteFavoriteScrollTarget().scrollTo({
-        top: Math.max(0, favorite.lastScrollTop),
-        behavior: 'instant',
-      });
+      scrollLiteAbsolutePosition(favorite.lastScrollTop, compareMode ? leftPaneEl : null, 'instant');
       return true;
     }
     return false;
@@ -3530,12 +3840,9 @@
   }
 
   function scrollPage(ratio) {
-    const delta = window.innerHeight * ratio;
-    if (compareMode && focusedPane === 'left') {
-      leftPaneEl.scrollTo({ top: Math.max(0, leftPaneEl.scrollTop + leftPaneEl.clientHeight * ratio), behavior: scrollBehavior });
-      return;
-    }
-    window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: scrollBehavior });
+    const pane = compareMode && focusedPane === 'left' ? leftPaneEl : null;
+    const geometry = getLiteScrollGeometry(pane);
+    scrollLiteAbsolutePosition(geometry.scroller.scrollTop + geometry.viewportHeight * ratio, pane);
   }
 
   function getArticleAtViewportRatio(ratio = 0.25, articles = articleElementsCache) {
@@ -3591,17 +3898,19 @@
       : `第${articleParts[0]}条近辺`;
   }
 
+  for (const type of ['wheel', 'pointerdown', 'touchmove']) {
+    document.addEventListener(type, app.interruptArticleScroll, { capture: true, passive: true });
+  }
+
   function navigateArticle(delta) {
-    const articles = articleElementsCache;
-    if (!articles.length) return;
-    const current = getArticleAtViewport(articles);
-    const idx = Math.max(0, articles.indexOf(current));
-    const next = articles[Math.max(0, Math.min(articles.length - 1, idx + delta))];
-    if (next) {
-      keyboardBookmarkTargetId = next.id || '';
-      scrollToElement(next, 'start');
-      setTimeout(() => flashJumpTarget(next), scrollBehavior === 'smooth' ? 220 : 0);
-    }
+    const pane = compareMode ? leftPaneEl : null;
+    const target = app.stepArticle(articleElementsCache, delta, pane, scrollBehavior,
+      (element, _pane, _top, _behavior, index) => scrollToProvisionJumpTarget(element, index));
+    if (!target) return;
+    keyboardBookmarkTargetId = target.id || '';
+    setTimeout(() => {
+      if (keyboardBookmarkTargetId === target.id) flashJumpTarget(target);
+    }, scrollBehavior === 'smooth' ? 220 : 0);
   }
 
   function navigateJumpHistory(dir) {
@@ -3688,75 +3997,26 @@
     searchState = { marks: [], current: -1, query: '' };
   }
 
-  function scrollRangeToView(range, behavior = scrollBehavior) {
-    const rect = range.getBoundingClientRect();
-    const searchDialog = activeDialog?.dataset.dialogType === 'search'
-      ? activeDialog.querySelector('.lite-dialog')
+  function scrollRangeToView(range, behavior = scrollBehavior, isCurrent = () => true) {
+    const pane = compareMode
+      ? (leftPaneEl.contains(range.commonAncestorContainer) ? leftPaneEl : rightPaneEl)
       : null;
-    const dialogBottom = searchDialog?.getBoundingClientRect().bottom || 0;
-    const gap = 16;
-    if (compareMode) {
-      const pane = leftPaneEl.contains(range.commonAncestorContainer) ? leftPaneEl : rightPaneEl;
-      const paneRect = pane.getBoundingClientRect();
-      const preferredOffset = pane.clientHeight * 0.35;
-      const unobscuredOffset = Math.max(0, dialogBottom + gap - paneRect.top);
-      const targetOffset = Math.min(pane.clientHeight - gap, Math.max(preferredOffset, unobscuredOffset));
-      pane.scrollTo({
-        top: Math.max(0, rect.top - paneRect.top + pane.scrollTop - targetOffset),
-        behavior,
-      });
-      return;
-    }
-    const preferredOffset = window.innerHeight * 0.35;
-    const targetOffset = Math.min(window.innerHeight - gap, Math.max(preferredOffset, dialogBottom + gap));
-    window.scrollTo({
-      top: Math.max(0, rect.top + window.scrollY - targetOffset),
-      behavior,
-    });
+    return scrollLitePosition(({ scroller, viewportTop, viewportHeight }) => {
+      const rect = range.getBoundingClientRect();
+      const searchDialog = activeDialog?.dataset.dialogType === 'search'
+        ? activeDialog.querySelector('.lite-dialog') : null;
+      const dialogBottom = searchDialog?.getBoundingClientRect().bottom || 0;
+      const gap = 16;
+      const preferredOffset = viewportHeight * app.ARTICLE_SCROLL_RATIO;
+      const unobscuredOffset = Math.max(0, dialogBottom + gap - viewportTop);
+      const targetOffset = Math.min(viewportHeight - gap, Math.max(preferredOffset, unobscuredOffset));
+      return scroller.scrollTop + rect.top - viewportTop - targetOffset;
+    }, { pane, behavior, valid: () => range.startContainer.isConnected && range.endContainer.isConnected && isCurrent() });
   }
 
   function scrollToSearchHit(range) {
-    searchScrollController?.abort();
-    const controller = new AbortController();
-    searchScrollController = controller;
-    const { signal } = controller;
-    const stop = () => controller.abort();
-    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
-      window.addEventListener(type, stop, { capture: true, passive: true, signal });
-    }
-
-    // content-visibility can change the document height after a long jump.
-    // Stop as soon as the hit is visible, or the user takes over.
-    let remaining = 6;
-    let frame;
-    let timeout;
-    const check = () => {
-      if (signal.aborted || !range.startContainer.isConnected || range !== searchState.marks[searchState.current]) return stop();
-      const rect = range.getBoundingClientRect();
-      const pane = compareMode ? leftPaneEl.getBoundingClientRect() : null;
-      const top = Math.max(pane?.top ?? 0, activeDialog?.querySelector('.lite-dialog')?.getBoundingClientRect().bottom ?? 0);
-      if (rect.bottom > top && rect.top < (pane?.bottom ?? innerHeight)) return stop();
-      scrollRangeToView(range, 'instant');
-      if (--remaining) frame = requestAnimationFrame(check);
-      else stop();
-    };
-    signal.addEventListener('abort', () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timeout);
-      searchScrollController = null;
-    }, { once: true });
-    scrollRangeToView(range);
-    if (scrollBehavior === 'smooth') {
-      const scroller = compareMode ? leftPaneEl : document;
-      scroller.addEventListener('scrollend', () => {
-        clearTimeout(timeout);
-        frame = requestAnimationFrame(check);
-      }, { once: true, signal });
-      // A scroll that starts at the clamped limit may not fire scrollend.
-      timeout = setTimeout(check, 1500);
-    } else {
-      frame = requestAnimationFrame(check);
-    }
+    searchScrollController = scrollRangeToView(range, scrollBehavior,
+      () => range === searchState.marks[searchState.current]);
   }
 
   function markCurrentSearch(scroll = true) {
@@ -3797,8 +4057,9 @@
     const invalidated = searchState.marks.some((range) => range.collapsed ||
       range.startContainer.nodeType !== Node.TEXT_NODE || range.endContainer.nodeType !== Node.TEXT_NODE);
     if (!invalidated) return;
+    const wasCorrecting = searchScrollController && !searchScrollController.signal.aborted;
     updateSearchMarks(searchState.query, searchState.current);
-    markCurrentSearch(false);
+    markCurrentSearch(wasCorrecting);
   });
 
   function findInPage(query) {
@@ -4056,7 +4317,7 @@
   }
 
   function getLiteBookmarkProvisionItems() {
-    // 通常表示と同様、第1項は条見出しと同じ対象として扱う。
+    // e-Gov表示と同様、第1項は条見出しと同じ対象として扱う。
     return getAllProvisionItems().filter((item) => {
       if (!item.targetKey) return false;
       const parts = splitReferenceTargetKey(item.targetKey);
@@ -4855,6 +5116,7 @@
       <div class="lite-shortcut-list">
         <div><kbd>Alt+s</kbd><span>並べて表示の切替</span></div>
         <div><kbd>Alt+O</kbd><span>設定画面を開く</span></div>
+        <div><kbd>Alt+F</kbd><span>お気に入りに追加 / 解除</span></div>
         <div><kbd>Alt+M</kbd><span>ハイライト・メモの有効 / 無効を切替</span></div>
         <div><kbd>Alt+D</kbd><span>定義参照の有効 / 無効を切替</span></div>
         <div><kbd>s</kbd><span>ページ内検索</span></div>
@@ -4863,6 +5125,9 @@
         <div><kbd>r</kbd><span>ジャンプ前の位置に戻る</span></div>
         <div><kbd>b</kbd><span>条文ブックマーク一覧を開く / 閉じる</span></div>
         <div><kbd>m</kbd><span>ハイライト・メモ一覧を開く / 閉じる</span></div>
+        <div><kbd>f</kbd><span>全画面表示の切り替え</span></div>
+        <div><kbd>i</kbd><span>下部メニューを開閉（N/P または ↓/↑ で選択、Enterで実行）</span></div>
+        <div><kbd>j</kbd><span>開いている法令を一覧表示</span></div>
         <div><kbd>Space</kbd><span>現在位置の条文ブックマークを追加 / 削除</span></div>
         <div><kbd>n / p</kbd><span>次/前の条へ移動</span></div>
         <div><kbd>d / u</kbd><span>下/上へ80%スクロール</span></div>
@@ -5053,6 +5318,8 @@
     const type = event.data?.type;
     if (type === 'egov-lite-focus-left') {
       if (compareMode) setFocusedPane('left');
+    } else if (type === 'egov-lite-toggle-reading') {
+      if (compareMode && event.source === rightPaneEl.querySelector('.compare-frame')?.contentWindow) app.toggleReadingMode();
     } else if (type === 'egov-lite-toggle-compare') {
       if (compareMode) toggleCompareMode(false);
     }
@@ -5070,7 +5337,7 @@
     syncLiteFavoriteScrollPersistence(isFavorite);
     favoriteButton.classList.toggle('is-favorite', isFavorite);
     favoriteButton.textContent = isFavorite ? '★' : '☆';
-    favoriteButton.title = isFavorite ? 'お気に入りから削除' : 'お気に入りに追加';
+    favoriteButton.title = (isFavorite ? 'お気に入りから削除' : 'お気に入りに追加') + '（Alt+F）';
   }
 
   async function toggleFavorite() {
@@ -5092,7 +5359,7 @@
 
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;
-    if (event.target.closest?.('.viewer-footer-actions button')
+    if (event.target.closest?.('.viewer-footer-menu button, .viewer-footer-actions button')
         && !event.ctrlKey && !event.altKey && !event.metaKey
         && (event.key === 'Enter' || event.key === ' ')) return;
     const lower = event.key.toLowerCase();
@@ -5136,6 +5403,15 @@
       setFocusedPane(focusedPane === 'left' ? 'right' : 'left');
       return;
     }
+    if (lower === 'f' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
+        !event.isComposing && !activeDialog && !isInputActive() && !referenceBodyMode) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (embeddedMode && parent !== window) parent.postMessage({ type: 'egov-lite-toggle-reading' }, location.origin);
+      else app.toggleReadingMode();
+      return;
+    }
+    if (!activeDialog && !isInputActive() && app.handleFooterMenuKey(event, '.viewer-footer-menu')) return;
     if (compareMode && focusedPane !== 'left' && !activeDialog) return;
     if (event.key === 'Escape') {
       if (activeDialog) {
@@ -5145,9 +5421,16 @@
       return;
     }
     if (isInputActive()) return;
+    if (!activeDialog && !event.isComposing && event.altKey && !event.ctrlKey && !event.metaKey &&
+        !event.shiftKey && (lower === 'f' || event.code === 'KeyF')) {
+      event.preventDefault();
+      if (!event.repeat) toggleFavorite();
+      return;
+    }
     const isGuideShortcut = event.key === '?' || (event.shiftKey && (event.key === '/' || event.code === 'Slash'));
     if (isGuideShortcut) { event.preventDefault(); showShortcutDialog(); return; }
     if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (lower === 'j' && !activeDialog) { event.preventDefault(); showOpenLawTabsDialog(); return; }
     if (event.key !== ' ' && lower !== 'n' && lower !== 'p') keyboardBookmarkTargetId = '';
     const jumpDigit = app.getArticleJumpShortcutDigit(event);
     if (jumpDigit) { event.preventDefault(); showArticleDialog(jumpDigit); return; }
