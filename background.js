@@ -4,6 +4,7 @@ importScripts('shared/egov-shared.js', 'shared/normal-cache-fallback-background.
 
 chrome.runtime.onStartup?.addListener(() => {
   chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }).catch(() => {});
+  repairLawHistoryNames().catch(() => {});
 });
 
 chrome.runtime.onInstalled?.addListener((details) => {
@@ -13,6 +14,7 @@ chrome.runtime.onInstalled?.addListener((details) => {
   }
   if (details?.reason === 'install' || details?.reason === 'update') {
     migrateLegacySettings().catch(() => {});
+    repairLawHistoryNames().catch(() => {});
   }
   // 未パッケージ拡張の「再読み込み」でも update が発火するため、実際にバージョンが変わったときだけクリアする
   if (details?.reason === 'update' && details.previousVersion !== chrome.runtime.getManifest().version) {
@@ -1099,22 +1101,45 @@ if (GOOGLE_DRIVE_SYNC_AVAILABLE) chrome.runtime.onInstalled?.addListener(() => {
 
 // Serialize read-modify-write operations from the popup and all law tabs.
 let historyQueue = Promise.resolve();
+function repairLawHistoryNames() {
+  const task = historyQueue.then(async () => {
+    const stored = await chrome.storage.local.get(['openedLawHistory', 'favorites']);
+    if (!Array.isArray(stored.openedLawHistory)) return;
+    const favorites = Array.isArray(stored.favorites) ? stored.favorites : [];
+    const history = stored.openedLawHistory.map(item => {
+      if (!item?.lawId || globalThis.EgovShared.usableLawName(item.lawName, item.lawId)) return item;
+      const favorite = favorites.find(entry => entry?.lawId === item.lawId);
+      const lawName = globalThis.EgovShared.usableLawName(favorite?.lawName, item.lawId) || item.lawId;
+      return { ...item, lawName };
+    });
+    if (JSON.stringify(history) !== JSON.stringify(stored.openedLawHistory)) {
+      await chrome.storage.local.set({ openedLawHistory: history });
+    }
+  });
+  historyQueue = task.catch(() => {});
+  return task;
+}
+
 function updateLawHistory(item, operation) {
   const task = historyQueue.then(async () => {
     const lawId = String(item?.lawId || '').trim();
     if (!lawId) throw new Error('Missing law ID');
-    const stored = await chrome.storage.local.get('openedLawHistory');
+    const stored = await chrome.storage.local.get(['openedLawHistory', 'favorites']);
     const history = Array.isArray(stored.openedLawHistory) ? stored.openedLawHistory : [];
     const index = history.findIndex(entry => entry?.lawId === lawId);
     const next = history.filter(entry => entry?.lawId !== lawId);
     if (operation !== 'delete') {
       const existing = history[index] || {};
+      const favorite = Array.isArray(stored.favorites) ? stored.favorites.find(entry => entry?.lawId === lawId) : null;
+      const lawName = globalThis.EgovShared.usableLawName(item.lawName, lawId) ||
+        globalThis.EgovShared.usableLawName(existing.lawName, lawId) ||
+        globalThis.EgovShared.usableLawName(favorite?.lawName, lawId) || lawId;
       const localRule = item.localRule || existing.localRule ||
         globalThis.EgovCourtRuleCatalog?.rules?.find(rule => rule.id === lawId)?.slug || '';
       const updated = {
         ...existing, lawId, localRule,
         mode: localRule || item.mode === 'lite' ? 'lite' : 'normal',
-        lawName: String(item.lawName || existing.lawName || lawId).trim(),
+        lawName,
         lawNum: String(item.lawNum || existing.lawNum || '').trim(),
         lawType: String(item.lawType || existing.lawType || '').trim(),
       };

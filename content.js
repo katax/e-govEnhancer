@@ -7347,13 +7347,15 @@
   // 法令名検索 ダイアログ（r キー）
   // ==================
   function getCurrentLawName() {
-    for (const sel of ['.law-title', '#lawTitle', '.lawTitle', '.provisionViewHead h1',
+    const lawId = getCurrentLawIdFromUrl();
+    for (const sel of ['#titlebar .titlegroup h1', '.law-title', '#lawTitle', '.lawTitle', '.provisionViewHead h1',
                         '.provision-view-title', 'h1.title', '.title', 'h1']) {
       const el = document.querySelector(sel);
-      if (el && el.textContent.trim()) return el.textContent.trim();
+      const name = shared.usableLawName(el?.textContent, lawId);
+      if (name) return name;
     }
     const m = document.title.match(/^(.+?)(?:\s*[|｜\-–—]\s*e-Gov|$)/);
-    return m ? m[1].trim() : document.title;
+    return shared.usableLawName(m ? m[1] : document.title, lawId);
   }
 
   async function showLawSearchDialog() {
@@ -8005,14 +8007,32 @@
     setTimeout(() => observer.disconnect(), 10000);
   }
 
-  async function initializeLawPageFeatures() {
-    const currentLawId = getCurrentLawIdFromUrl();
-    if (currentLawId) {
+  function recordCurrentLawHistory(lawId) {
+    const record = lawName => {
       chrome.runtime.sendMessage({
         type: 'egov-record-open-law-mode',
-        law: { lawId: currentLawId, lawName: getCurrentLawName(), mode: 'normal' },
+        law: { lawId, lawName, mode: 'normal' },
       }).catch(() => {});
-    }
+    };
+    const lawName = getCurrentLawName();
+    record(lawName);
+    if (lawName) return;
+
+    // The e-Gov header is populated asynchronously after the page shell loads.
+    const observer = new MutationObserver(() => {
+      if (getCurrentLawIdFromUrl() !== lawId) return observer.disconnect();
+      const name = getCurrentLawName();
+      if (!name) return;
+      observer.disconnect();
+      record(name);
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    setTimeout(() => observer.disconnect(), 30000);
+  }
+
+  async function initializeLawPageFeatures() {
+    const currentLawId = getCurrentLawIdFromUrl();
+    if (currentLawId) recordCurrentLawHistory(currentLawId);
     const highlightSettings = await chrome.storage.local.get([TEXT_HIGHLIGHT_ENABLED_KEY]).catch(() => ({}));
     textHighlightFeatureEnabled = highlightSettings[TEXT_HIGHLIGHT_ENABLED_KEY] !== false;
     invalidateArticleCache();

@@ -377,6 +377,12 @@
     return normalizedScope ? `${normalizedScope}::${key}` : key;
   }
 
+  function usableLawName(name, lawId = '') {
+    const value = String(name || '').trim();
+    if (value === lawId || /^(?:e-Gov\s*)?法令検索$/i.test(value)) return '';
+    return value;
+  }
+
   function cleanLawNameForSearch(name) {
     return String(name || '')
       .replace(/（[^）]*）/g, '')
@@ -1848,6 +1854,7 @@
     lawCacheDigest,
     canonicalizeReferenceTargetKey,
     cleanLawNameForSearch,
+    usableLawName,
     cloneDefinitionPatterns,
     collectInternalLawReferences,
     collectInternalLawReferencesAsync,
