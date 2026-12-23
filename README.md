@@ -2,9 +2,13 @@
 
 この拡張機能は、`https://laws.e-gov.go.jp/` 向けの Chrome 拡張機能です。
 
-`Chrome` や `Microsoft Edge` では、ストアに公開していない拡張機能でも「パッケージ化されていない拡張機能」として読み込めます。ここでは、この GitHub リポジトリから ZIP をダウンロードしてインストールする手順を説明します。
-
 ## インストール手順
+
+Chromeでは、[Chrome ウェブストア](https://chromewebstore.google.com/detail/jphlncbjlkhgpkpaahcgednemdahocaf?hl=ja)からインストールできます。
+
+### GitHubから手動でインストールする
+
+開発版を試す場合や、Chrome・Microsoft EdgeにGitHubから手動でインストールする場合は、以下の手順で読み込んでください。
 
 1. 右上付近の `Code` ボタンを押して、`Download ZIP` を選びます。
 
@@ -18,7 +22,7 @@
 
 5. 「パッケージ化されていない拡張機能を読み込む」をクリックします。
 
-6. ZIPを展開してできたフォルダのうち、`manifest.json` が入っているフォルダを選択します。（変更していなければe-pubEnhancer-mainというフォルダ名のフォルダのはずです）
+6. ZIPを展開してできたフォルダのうち、`manifest.json` が入っているフォルダを選択します。
 
 7. 一覧に `e-Gov法令検索 Enhancer` が表示されたらインストール完了です。
 
@@ -30,6 +34,10 @@
 
 
 ## 更新方法
+
+Chrome ウェブストアからインストールした場合は、Chromeが自動で更新します。
+
+### 手動でインストールした場合の更新
 
 GitHubから新しいZIPをダウンロードして展開し直したあと、拡張機能管理画面でこの拡張機能の `再読み込み` を押してください。
 
