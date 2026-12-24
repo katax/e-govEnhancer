@@ -603,6 +603,80 @@
     if (item.textContent !== label) item.textContent = label;
   }
 
+  const READING_CONTROLS_VISIBLE_KEY = 'readingControlsVisible';
+  let readingControlsVisible;
+
+  function initializeReadingControls(host = document.querySelector('.viewer-header .viewer-actions')) {
+    if (!host) return null;
+    let group = host.querySelector(':scope > .egov-reading-actions');
+    if (!group) {
+      group = document.createElement('span');
+      group.className = 'egov-reading-actions';
+      const actions = host.querySelectorAll(':scope > .viewer-toggle-button, :scope > .egov-ext-header-toggle-button');
+      if (actions.length) actions[0].before(group);
+      else host.append(group);
+      group.append(...actions);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'egov-reading-controls-toggle';
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const visible = document.documentElement.classList.contains('egov-reading-controls-hidden');
+        readingControlsVisible = visible;
+        setReadingControlsVisible(visible, true);
+      });
+      group.before(button);
+      // Measure only on resize. Both transitions then run without layout reads.
+      const resize = new ResizeObserver(() => {
+        const distance = host.clientWidth - button.offsetWidth;
+        host.style.setProperty('--slide-distance', Math.max(0, distance) + 'px');
+      });
+      resize.observe(host);
+      resize.observe(button);
+      syncReadingControlsToggle(button);
+    }
+    return group;
+  }
+
+  function syncReadingControlsToggle(button) {
+    const visible = !document.documentElement.classList.contains('egov-reading-controls-hidden');
+    button.setAttribute('aria-expanded', String(visible));
+    button.textContent = visible ? '>' : '<';
+    button.title = visible ? '上部ボタンを隠す' : '上部ボタンを表示する';
+    button.setAttribute('aria-label', button.title);
+  }
+
+  function setReadingControlsVisible(visible, persist = false) {
+    const root = document.documentElement;
+    root.classList.toggle('egov-reading-controls-hidden', !visible);
+    const button = document.querySelector('.egov-reading-controls-toggle');
+    if (button) {
+      syncReadingControlsToggle(button);
+      button.parentElement.classList.toggle('egov-controls-animate', persist);
+    }
+    const frameDocument = document.querySelector('.compare-frame')?.contentDocument;
+    if (frameDocument) frameDocument.documentElement.classList.toggle('egov-reading-controls-hidden', !visible);
+    if (persist && global.chrome?.storage?.local) {
+      chrome.storage.local.set({ [READING_CONTROLS_VISIBLE_KEY]: visible }).catch(() => {});
+    }
+  }
+
+  function updateReadingPreference(changes, area) {
+    if (area === 'local' && changes[READING_CONTROLS_VISIBLE_KEY]) {
+      readingControlsVisible = changes[READING_CONTROLS_VISIBLE_KEY].newValue !== false;
+    }
+  }
+
+  function applyReadingDefaults(settings) {
+    readingControlsVisible ??= settings[READING_CONTROLS_VISIBLE_KEY] !== false;
+    if (document.documentElement.classList.contains('egov-reading-mode')) {
+      setReadingControlsVisible(readingControlsVisible);
+    } else if (settings.readingModeDefault === true) {
+      toggleReadingMode();
+    }
+  }
+
   function toggleReadingMode() {
     const root = document.documentElement;
     const enabled = !root.classList.contains('egov-reading-mode');
@@ -625,7 +699,9 @@
     const top = text?.getBoundingClientRect().top;
     const wasScrolled = scroller?.scrollTop > 0;
     const handled = !document.dispatchEvent(new Event('egov-reading-mode-before-change', { cancelable: true }));
+    document.querySelector('.egov-controls-animate')?.classList.remove('egov-controls-animate');
     root.classList.toggle('egov-reading-mode', enabled);
+    if (enabled) setReadingControlsVisible(readingControlsVisible !== false);
     if (!handled && text && wasScrolled) {
       scroller.scrollBy({ top: text.getBoundingClientRect().top - top, behavior: 'instant' });
     }
@@ -913,6 +989,9 @@
     ARTICLE_SCROLL_RATIO,
     stepArticle,
     syncReadingModeMenuItem,
+    initializeReadingControls,
+    applyReadingDefaults,
+    updateReadingPreference,
     toggleReadingMode,
     handleFooterMenuKey,
     bindOpenLawList,

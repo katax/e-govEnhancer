@@ -111,13 +111,22 @@ document.addEventListener('DOMContentLoaded', () => {
     return chrome.runtime.getURL(`viewer.html?${params.toString()}`);
   }
 
+  function setHistoryFocusIndex(index) {
+    histFocusedIdx = index;
+    updateLiteModeTitleBadge();
+  }
+
+  function setResultFocusIndex(index) {
+    focusedResultIndex = index;
+    updateLiteModeTitleBadge();
+  }
+
   function updateLiteModeTitleBadge() {
     if (!liteModeTitleBadge) return;
-    const lastOpenedMode = openedLawHistory.length ? getRecordedLawMode(openedLawHistory[0]) : '';
-    const useLite = ctrlPressed && lastOpenedMode
-      ? lastOpenedMode !== 'lite'
-      : shouldOpenLite(ctrlPressed);
-    liteModeTitleBadge.hidden = !useLite;
+    const law = historyMode
+      ? getHistArray(historyMode)[getFocusedArrayIdx()]
+      : !isEmptyState && currentResults[focusedResultIndex];
+    liteModeTitleBadge.hidden = !shouldOpenLite(law, ctrlPressed, historyMode === 'law');
   }
 
   function setCtrlPressed(value) {
@@ -149,8 +158,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function shouldOpenLite(forceAlternate = false) {
-    return forceAlternate ? !liteModeDefault : liteModeDefault;
+  function shouldOpenLite(law, alternate, fromHistory) {
+    if (law && (law.localRule || LOCAL_COURT_RULE_BY_ID.has(getLawFields(law).lawId))) return true;
+    const lite = fromHistory ? getRecordedLawMode(law) === 'lite' : liteModeDefault;
+    return alternate ? !lite : lite;
   }
 
   function getRecordedLawMode(law) {
@@ -159,13 +170,11 @@ document.addEventListener('DOMContentLoaded', () => {
     return liteModeDefault ? 'lite' : 'normal';
   }
 
-  function openLaw(law, { alternate = false, modeOverride = '' } = {}) {
+  function openLaw(law, { alternate = false, fromHistory = false } = {}) {
     const { lawId, lawName, lawNum, lawType } = getLawFields(law);
     if (!lawId) return false;
     const localRule = law?.localRule || LOCAL_COURT_RULE_BY_ID.get(lawId)?.localRule || '';
-    const useLite = !!localRule || (modeOverride
-      ? (alternate ? modeOverride !== 'lite' : modeOverride === 'lite')
-      : shouldOpenLite(alternate));
+    const useLite = shouldOpenLite(law, alternate, fromHistory);
     const url = useLite ? buildLiteViewerUrl(law) : buildLawUrl(lawId);
     if (!url) return false;
     pushOpenedLaw({ lawId, lawName, lawNum, lawType, localRule, mode: useLite ? 'lite' : 'normal' });
@@ -532,14 +541,14 @@ document.addEventListener('DOMContentLoaded', () => {
       debounceTimer = setTimeout(() => doSearch(query), 400);
     } else if (query.length === 0) {
       currentResults     = [];
-      focusedResultIndex = -1;
+      setResultFocusIndex(-1);
       showEmptyState();
     } else {
       // 1文字: 検索しないが履歴も非表示
       isEmptyState       = false;
       resultsEl.innerHTML = '';
       currentResults     = [];
-      focusedResultIndex = -1;
+      setResultFocusIndex(-1);
     }
   });
 
@@ -661,14 +670,14 @@ document.addEventListener('DOMContentLoaded', () => {
     resultsEl.querySelectorAll('.result-item').forEach((el) => {
       el.classList.remove('result-item-focused');
     });
-    focusedResultIndex = -1;
+    setResultFocusIndex(-1);
   }
 
   function clearHistoryListFocus() {
     histListEl.querySelectorAll('.history-item').forEach((el) => {
       el.classList.remove('history-item-focused');
     });
-    histFocusedIdx = -1;
+    setHistoryFocusIndex(-1);
     hideTooltip();
   }
 
@@ -705,7 +714,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (nextIdx >= 0) {
         const items = resultsEl.querySelectorAll('.result-item');
         items.forEach((el, i) => el.classList.toggle('result-item-focused', i === nextIdx));
-        focusedResultIndex = nextIdx;
+        setResultFocusIndex(nextIdx);
         blurSearchInputForListSelection();
       }
       return true;
@@ -776,7 +785,7 @@ document.addEventListener('DOMContentLoaded', () => {
     showLoading(false);
     hideTooltip();
     historyMode = mode;
-    histFocusedIdx = -1;
+    setHistoryFocusIndex(-1);
     syncModeHint(mode);
     favFolderBtn.style.display = mode === 'favorites' ? '' : 'none';
     histListEl.innerHTML = '';
@@ -796,7 +805,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function hideHistoryPanel() {
     hideTooltip();
     historyMode = null;
-    histFocusedIdx = -1;
+    setHistoryFocusIndex(-1);
     syncModeHint('search');
     document.body.style.cursor = '';
     histPanelEl.style.display = 'none';
@@ -814,7 +823,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function showEmptyState() {
     if (historyMode !== null) return; // パネル表示中は割り込まない
     isEmptyState       = true;
-    focusedResultIndex = -1;
+    setResultFocusIndex(-1);
     currentResults     = [];
     resultsEl.innerHTML = '';
 
@@ -850,7 +859,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!isHoverReady() || !mainHoverEnabled) return;
         const items = resultsEl.querySelectorAll('.result-item');
         items.forEach((el, j) => el.classList.toggle('result-item-focused', j === i));
-        focusedResultIndex = i;
+        setResultFocusIndex(i);
         blurSearchInputForListSelection();
       });
       li.addEventListener('click', (ev) => {
@@ -878,7 +887,7 @@ document.addEventListener('DOMContentLoaded', () => {
       empty.className   = 'history-empty';
       empty.textContent = '履歴はありません';
       histListEl.appendChild(empty);
-      histFocusedIdx = -1;
+      setHistoryFocusIndex(-1);
       return;
     }
 
@@ -965,7 +974,7 @@ document.addEventListener('DOMContentLoaded', () => {
         li.draggable = false;
         histListEl.appendChild(li);
       });
-      histFocusedIdx = -1;
+      setHistoryFocusIndex(-1);
       if (matches.length) highlightHistItem(0, { keepInputFocus: true });
       else {
         const empty = document.createElement('li');
@@ -982,7 +991,7 @@ document.addEventListener('DOMContentLoaded', () => {
       empty.className   = 'history-empty';
       empty.textContent = 'お気に入りはありません';
       histListEl.appendChild(empty);
-      histFocusedIdx = -1;
+      setHistoryFocusIndex(-1);
       return;
     }
 
@@ -1065,10 +1074,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (visualIdx > 0) {
-      histFocusedIdx = -1;
+      setHistoryFocusIndex(-1);
       highlightHistItem(0);
     } else {
-      histFocusedIdx = -1;
+      setHistoryFocusIndex(-1);
     }
   }
 
@@ -1513,7 +1522,7 @@ document.addEventListener('DOMContentLoaded', () => {
         hideTooltip();
       }
     }
-    histFocusedIdx = idx;
+    setHistoryFocusIndex(idx);
   }
 
   function moveHistFocus(dir, len) {
@@ -1561,12 +1570,12 @@ document.addEventListener('DOMContentLoaded', () => {
         empty.className   = 'history-empty';
         empty.textContent = '履歴はありません';
         histListEl.appendChild(empty);
-        histFocusedIdx = -1;
+        setHistoryFocusIndex(-1);
       } else {
         // dataset.idx を振り直す
         histListEl.querySelectorAll('.history-item').forEach((el, i) => { el.dataset.idx = i; });
         const newVisualIdx = Math.min(domIdx, hist.length - 1);
-        histFocusedIdx = -1;
+        setHistoryFocusIndex(-1);
         highlightHistItem(newVisualIdx);
       }
     }
@@ -1585,8 +1594,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const law = getHistArray(historyMode)[arrayIdx];
       if (!law) return;
       // お気に入り・法令履歴どちらから開いた場合も「開いた法令履歴」に追加
-      const modeOverride = historyMode === 'law' ? getRecordedLawMode(law) : '';
-      if (!openLaw(law, { alternate, modeOverride })) {
+      if (!openLaw(law, { alternate, fromHistory: historyMode === 'law' })) {
         showToast('法令を開けませんでした');
       }
     }
@@ -1667,7 +1675,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let next = focusedResultIndex + direction;
     if (next < 0)             next = items.length - 1;
     if (next >= items.length) next = 0;
-    focusedResultIndex = next;
+    setResultFocusIndex(next);
     items[focusedResultIndex].classList.add('result-item-focused');
     items[focusedResultIndex].scrollIntoView({ block: 'nearest' });
     blurSearchInputForListSelection();
@@ -1691,38 +1699,76 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     if (historyMode !== null) hideHistoryPanel();
-    const request = lawSearch.start(query);
     isEmptyState       = false;
-    focusedResultIndex = -1;
+    setResultFocusIndex(-1);
     showLoading(true);
+    const status = resultsEl.querySelector('.loading');
+    const request = lawSearch.start(query, status);
+    const isCurrent = () => request.isCurrent() && request.status === status;
     try {
-      const normalizedQuery = query.replace(/[\s　]+/g, '').toLowerCase();
+      const normalize = value => String(value || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+      const normalizedQuery = normalize(query);
       const localLaws = LOCAL_COURT_RULES.filter((rule) =>
-        rule.aliases.some((alias) => alias.toLowerCase().includes(normalizedQuery) || normalizedQuery.includes(alias.toLowerCase()))
+        rule.aliases.some(alias => normalize(alias).includes(normalizedQuery) || normalizedQuery.includes(normalize(alias)))
       );
-      let laws = [];
-      let remoteError = null;
-      try {
-        laws = await request.promise;
-      } catch (error) {
-        remoteError = error;
-      }
-      // 検索が先に完了しても、保存済みの履歴・お気に入りを反映してから表示する。
+      const remote = request.promise.then(laws => ({ laws }), error => ({ error }));
       await historiesReady;
-      if (!request.isCurrent()) return;
-      if (remoteError && localLaws.length === 0) throw remoteError;
+      if (!isCurrent()) return;
+      const matches = new Map();
+      for (const law of [...favorites, ...openedLawHistory]) {
+        if (!law?.lawId || matches.has(law.lawId)) continue;
+        if (normalize(law.lawName).includes(normalizedQuery) || normalize(law.lawNum).includes(normalizedQuery)) {
+          matches.set(law.lawId, law);
+        }
+      }
+      for (const rule of localLaws) matches.set(rule.lawId, rule);
+      if (matches.size) {
+        showResults([...matches.values()], query);
+        pushQueryHistory(query);
+      }
+
+      const { laws, error } = await remote;
+      if (!isCurrent()) return;
+      if (error) {
+        if (!matches.size) throw error;
+        request.status.className = 'saved-results-notice';
+        request.status.textContent = error.name === 'TimeoutError'
+          ? 'e-Govの検索がタイムアウトしたため、保存済みの候補のみ表示しています。'
+          : 'e-Govの検索に失敗したため、保存済みの候補のみ表示しています。';
+        return;
+      }
       const hasMore = laws.length > 30;
-      const remoteDisplay = hasMore ? laws.slice(0, 30) : laws;
-      const localIds = new Set(localLaws.map((rule) => rule.lawId));
-      const display = [...localLaws, ...remoteDisplay.filter((law) => !localIds.has(getLawFields(law).lawId))];
-      // currentResults は showResults 内で表示順（sortedLaws）に確定させる
-      showResults(display, query, hasMore);
-      if (display.length > 0) pushQueryHistory(query);
+      const additional = [];
+      for (const law of laws.slice(0, 30)) {
+        const { lawId } = getLawFields(law);
+        if (!lawId || matches.has(lawId)) continue;
+        matches.set(lawId, law);
+        additional.push(law);
+      }
+      showLoading(false);
+      if (currentResults.length && additional.some(law => {
+        const id = getLawFields(law).lawId;
+        return isFavorite(id) || openedLawHistory.some(item => item.lawId === id);
+      })) {
+        // 別名などでAPIから初めて見つかった登録済み法令も所定の位置に入れる。
+        const selected = getLawFields(currentResults[focusedResultIndex]).lawId;
+        showResults([...currentResults, ...additional], query, hasMore, selected);
+      } else if (currentResults.length) {
+        const list = resultsEl.querySelector('.results-list');
+        const offset = currentResults.length;
+        currentResults.push(...additional);
+        currentSearchHasMore = hasMore;
+        appendResultRows(list, additional, offset);
+        updateResultCount();
+      } else {
+        showResults(additional, query, hasMore);
+        if (additional.length) pushQueryHistory(query);
+      }
     } catch (err) {
-      if (!request.isCurrent()) return;
+      if (!isCurrent()) return;
       showError(`エラー: ${err.message}`);
     } finally {
-      if (request.isCurrent()) showLoading(false);
+      if (isCurrent()) showLoading(false);
     }
   }
 
@@ -1744,7 +1790,7 @@ document.addEventListener('DOMContentLoaded', () => {
     lawSearch.cancel();
     showLoading(false);
     currentResults = [];
-    focusedResultIndex = -1;
+    setResultFocusIndex(-1);
     isEmptyState = false;
     resultsEl.innerHTML = '';
     if (historyMode !== 'favorites') showHistoryPanel('favorites');
@@ -1813,9 +1859,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // 結果表示
   // ================================================
   function showResults(laws, query, hasMore = false, focusedLawId = null) {
+    const noticeEl = resultsEl.querySelector('.loading, .saved-results-notice');
     isEmptyState        = false;
     resultsEl.innerHTML = '';
-    focusedResultIndex  = -1;
+    setResultFocusIndex(-1);
     currentSearchQuery  = query ?? '';
     currentSearchHasMore = hasMore;
 
@@ -1830,29 +1877,46 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // お気に入りを最上位、その次にMode2（開いた法令）に含まれる法令を表示
-    const favoriteIds = new Set(favorites.map(f => f.lawId));
-    const visitedIds = new Set(openedLawHistory.map(l => l.lawId));
-    const sortedLaws = [
-      ...laws.filter(l => favoriteIds.has(getLawFields(l).lawId)),
-      ...laws.filter(l => {
-        const lawId = getLawFields(l).lawId;
-        return !favoriteIds.has(lawId) && visitedIds.has(lawId);
-      }),
-      ...laws.filter(l => {
-        const lawId = getLawFields(l).lawId;
-        return !favoriteIds.has(lawId) && !visitedIds.has(lawId);
-      }),
-    ];
+    // 折りたたみ中もフォルダ順・フォルダ内の登録順を維持し、未分類は最後。
+    const folderOrder = new Map(favFolders.map((folder, i) => [folder.id, i]));
+    const rank = item => folderOrder.get(item.folderId) ?? favFolders.length;
+    const orderedFavorites = [...favorites].sort((a, b) => rank(a) - rank(b));
+    const remaining = new Map(laws.map(law => [getLawFields(law).lawId, law]));
+    const sortedLaws = [];
+    for (const { lawId } of [...orderedFavorites, ...openedLawHistory]) {
+      if (!remaining.has(lawId)) continue;
+      sortedLaws.push(remaining.get(lawId));
+      remaining.delete(lawId);
+    }
+    sortedLaws.push(...remaining.values());
 
-    resultsEl.innerHTML = `<div class="results-label">${sortedLaws.length}件${hasMore ? '（上限）' : ''} &nbsp;｜&nbsp; ↑↓ 移動 ｜ Enter 開く ｜ Shift+Enter ★</div>`;
+    resultsEl.innerHTML = '<div class="results-label"></div>';
+    if (noticeEl) resultsEl.prepend(noticeEl);
     const list = document.createElement('ul');
     list.className = 'results-list';
 
     // カーソル非表示 + マウス移動でホバー有効化（描画直後の誤検知防止）
     hideCursorBriefly();
 
-    sortedLaws.forEach((law, i) => {
+    currentResults = sortedLaws;
+    appendResultRows(list, sortedLaws, 0);
+    resultsEl.appendChild(list);
+    updateResultCount();
+
+    const preferredIndex = focusedLawId
+      ? sortedLaws.findIndex(law => getLawFields(law).lawId === focusedLawId)
+      : 0;
+    const index = Math.max(0, preferredIndex);
+    setResultFocusIndex(index);
+    list.children[index].classList.add('result-item-focused');
+    list.children[index].scrollIntoView({ block: 'nearest' });
+    blurSearchInputForListSelection();
+  }
+
+  function appendResultRows(list, laws, offset) {
+    const visitedIds = new Set(openedLawHistory.map(l => l.lawId));
+    laws.forEach((law, row) => {
+      const i = offset + row;
       const { lawId, lawName, lawNum, lawType } = getLawFields(law);
       const isLocalDocument = Boolean(law.localRule || LOCAL_COURT_RULE_BY_ID.has(lawId));
       const typeTags = isLocalDocument
@@ -1863,6 +1927,9 @@ document.addEventListener('DOMContentLoaded', () => {
         : (lawType ? `<span class="result-type">${escapeHtml(formatType(lawType))}</span>` : '');
       const isVisited = visitedIds.has(lawId);
       const fav       = isFavorite(lawId);
+      const tags = typeTags
+        + (fav ? '<span class="result-type result-type-favorite">お気に入り</span>' : '')
+        + (isVisited ? '<span class="result-type result-type-history">履歴</span>' : '');
       const li        = document.createElement('li');
       li.className    = [
         'result-item',
@@ -1871,7 +1938,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ].filter(Boolean).join(' ');
       li.innerHTML = `
         <div class="result-main">
-          ${typeTags ? `<div class="result-tags">${typeTags}</div>` : ''}
+          ${tags ? `<div class="result-tags">${tags}</div>` : ''}
           <span class="result-name">${formatLawNameHtml(lawName)}</span>
           ${lawNum ? `<span class="result-num">${escapeHtml(lawNum)}</span>` : ''}
         </div>
@@ -1881,7 +1948,7 @@ document.addEventListener('DOMContentLoaded', () => {
       li.querySelector('.result-fav-btn').addEventListener('click', (ev) => {
         ev.stopPropagation();
         toggleFavorite(law);
-        showResults(currentResults, query, hasMore, lawId);
+        showResults(currentResults, currentSearchQuery, currentSearchHasMore, lawId);
       });
       li.addEventListener('click', (ev) => openResult(law, { alternate: ev.ctrlKey }));
       li.addEventListener('mouseenter', () => {
@@ -1889,37 +1956,28 @@ document.addEventListener('DOMContentLoaded', () => {
         const items = resultsEl.querySelectorAll('.result-item');
         if (focusedResultIndex >= 0 && items[focusedResultIndex])
           items[focusedResultIndex].classList.remove('result-item-focused');
-        focusedResultIndex = i;
+        setResultFocusIndex(i);
         li.classList.add('result-item-focused');
         blurSearchInputForListSelection();
       });
       list.appendChild(li);
     });
-    currentResults = sortedLaws;
-    resultsEl.appendChild(list);
+  }
 
-    const resultItems = list.querySelectorAll('.result-item');
-    const preferredIndex = focusedLawId
-      ? sortedLaws.findIndex(law => getLawFields(law).lawId === focusedLawId)
-      : 0;
-    const focusedItem = resultItems[preferredIndex >= 0 ? preferredIndex : 0];
-    if (focusedItem) {
-      focusedResultIndex = preferredIndex >= 0 ? preferredIndex : 0;
-      focusedItem.classList.add('result-item-focused');
-      focusedItem.scrollIntoView({ block: 'nearest' });
-      blurSearchInputForListSelection();
-    }
-
-    if (hasMore) {
+  function updateResultCount() {
+    resultsEl.querySelector('.results-label').textContent =
+      `${currentResults.length}件${currentSearchHasMore ? '（上限）' : ''} ｜ ↑↓ 移動 ｜ Enter 開く ｜ Shift+Enter ★`;
+    if (currentSearchHasMore) {
       const notice = document.createElement('div');
       notice.className  = 'results-overflow-notice';
-      notice.textContent = '検索結果が多いため、上位30件のみ表示しています';
+      notice.textContent = '法令一覧の検索結果は上位30件まで表示しています';
       resultsEl.appendChild(notice);
     }
   }
 
   function showLoading(on) {
-    if (on) { resultsEl.innerHTML = '<div class="loading">検索中...</div>'; currentResults = []; }
+    if (on) { resultsEl.innerHTML = '<div class="loading" role="status">e-Gov検索中…</div>'; currentResults = []; }
+    else resultsEl.querySelector('.loading')?.remove();
   }
 
   function showError(msg) {

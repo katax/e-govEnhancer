@@ -379,44 +379,19 @@
 
       <section class="card">
         <div class="card-header">
-          <span class="card-icon">⌘</span>
-          <h2>法令ページのキーボードショートカット</h2>
+          <span class="card-icon">↻</span>
+          <h2>法令一覧の手動更新</h2>
         </div>
         <div class="card-body">
-          <p class="keybind-note">e-Gov の法令ページで利用できる主なショートカットです。<kbd>?</kbd> でも一覧を表示できます。</p>
-          <table class="keybind-table">
-            <thead>
-              <tr><th>キー</th><th>動作</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><kbd>0</kbd>〜<kbd>9</kbd></td><td>条文ジャンプ入力（<kbd>.</kbd>で項・号）</td></tr>
-              <tr><td><kbd>h</kbd> / <kbd>l</kbd></td><td>条文ジャンプ履歴を前後に移動</td></tr>
-              <tr><td><kbd>F</kbd></td><td>全画面表示の切り替え</td></tr>
-              <tr><td><kbd>i</kbd></td><td>下部メニューを開閉（N/P または ↓/↑ で選択、Enterで実行）</td></tr>
-              <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>次/前の条文に移動</td></tr>
-              <tr><td><kbd>d</kbd> / <kbd>u</kbd></td><td>下 / 上へ80%スクロール</td></tr>
-              <tr><td><kbd>w</kbd></td><td>サイドバーを隠して本文を全幅表示 / 元に戻す</td></tr>
-              <tr><td><kbd>s</kbd></td><td>ページ内検索ダイアログを開く（<kbd>Ctrl</kbd>+<kbd>Enter</kbd>で現在位置から検索）</td></tr>
-              <tr><td><kbd>r</kbd></td><td>ジャンプ前の位置に戻る</td></tr>
-              <tr><td><kbd>Alt</kbd>+<kbd>R</kbd></td><td>現在の法令名で法令検索を別タブで開く</td></tr>
-              <tr><td><kbd>c</kbd></td><td>条文番号の漢数字 / アラビア数字を切り替える</td></tr>
-              <tr><td><kbd>e</kbd></td><td>逆参照リンクを有効化 / 無効化する</td></tr>
-              <tr><td><kbd>g</kbd></td><td>本文中の括弧書きを薄く表示 / 元に戻す</td></tr>
-              <tr><td><kbd>Shift</kbd>+<kbd>G</kbd></td><td>本文中の括弧書きをさらに薄く表示 / 元に戻す</td></tr>
-              <tr><td><kbd>Alt</kbd>+<kbd>H</kbd></td><td>カタカナをひらがなに変換</td></tr>
-              <tr><td><kbd>Alt</kbd>+<kbd>O</kbd></td><td>オプション画面を開く</td></tr>
-              <tr><td><kbd>Alt</kbd>+<kbd>L</kbd></td><td>Liteモードに変更</td></tr>
-              <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>ショートカット有効 / 無効を切り替える</td></tr>
-              <tr><td><kbd>?</kbd></td><td>操作ガイドを表示</td></tr>
-              <tr><td><kbd>Esc</kbd></td><td>ダイアログを閉じる</td></tr>
-              <tr><td><kbd>Alt</kbd>+<kbd>F</kbd></td><td>現在の法令をお気に入り登録 / 解除</td></tr>
-              <tr><td><kbd>a</kbd></td><td>条文リンクをコピー</td></tr>
-              <tr><td><kbd>b</kbd></td><td>条文ブックマーク一覧を開く / 閉じる</td></tr>
-              <tr><td><kbd>Space</kbd></td><td>現在位置の条文ブックマークを追加 / 削除</td></tr>
-              <tr><td><kbd>t</kbd></td><td>目次ダイアログを開く</td></tr>
-              <tr><td><kbd>Shift</kbd>+<kbd>T</kbd></td><td>現在位置に合わせて目次ダイアログを開く</td></tr>
-            </tbody>
-          </table>
+          <p>法令一覧は法令検索を行う際に参照されます。法令一覧は、差分のみを毎日自動更新し、30日ごとに全件を取得しなおしますが、以下のボタンを押すことで法令一覧を全件再取得することができます。検索結果に不備がある場合にご利用ください。</p>
+          <div class="backup-summary is-visible">
+            <div>登録法令数：<span id="lawCatalogCount">読み込み中…</span></div>
+            <div>最終更新日時：<span id="lawCatalogUpdated">読み込み中…</span></div>
+          </div>
+          <div class="backup-actions">
+            <button type="button" class="action-btn action-btn-primary" id="refreshLawCatalog">法令一覧を再取得する</button>
+          </div>
+          <div class="catalog-status" id="lawCatalogStatus" role="status"></div>
         </div>
       </section>
 

@@ -815,7 +815,6 @@
       element.style.left = `${Math.max(padding, left)}px`;
       element.style.top = `${Math.max(padding, top)}px`;
       element.classList.toggle('memo-above', clientY > innerHeight / 2);
-      element.classList.toggle('memo-align-right', left + 550 > innerWidth - padding);
     }
 
     function positionTooltip(element, clientX, clientY) {
@@ -844,6 +843,7 @@
       if (!editor) return;
       if (!editor.classList.contains('is-visible') && textarea) textarea.dataset.initialValue = textarea.value;
       editor.classList.add('is-visible');
+      globalThis.EgovShared.positionHighlightMemoEditor(popup);
       button?.setAttribute('aria-expanded', 'true');
       updateDirtyState();
       if (focus) {
@@ -1385,7 +1385,10 @@
       });
       global.addEventListener('resize', () => {
         hitTestCache = null;
-        if (!hidePopup()) scheduleTargetOutline();
+        if (!hidePopup()) {
+          globalThis.EgovShared.scheduleHighlightMemoLayout(popup);
+          scheduleTargetOutline();
+        }
         clearHover({ immediate: true });
       });
     global.addEventListener('pagehide', () => {

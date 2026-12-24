@@ -1,6 +1,7 @@
 importScripts('shared/egov-shared.js', 'shared/normal-cache-fallback-background.js', 'shared/normal-response-cache-background.js',
   'shared/law-update-check.js', 'shared/law-update-check-background.js', 'shared/inyo-api-background.js',
-  'shared/local-references-background.js', 'shared/definition-cache-background.js', 'shared/court-rule-catalog.js');
+  'shared/local-references-background.js', 'shared/definition-cache-background.js', 'shared/court-rule-catalog.js',
+  'shared/law-catalog-background.js');
 
 chrome.runtime.onStartup?.addListener(() => {
   chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }).catch(() => {});
@@ -47,7 +48,7 @@ const {
 
 const EGOV_API_V2_BASE = 'https://laws.e-gov.go.jp/api/2';
 const liteLawLoadPromises = new Map();
-// Chromeウェブストア一般公開版では、Google Drive同期に必要な identity / alarms 権限の
+// Chromeウェブストア一般公開版では、Google Drive同期に必要な identity 権限の
 // 利用目的説明と外部API運用が必要になるため、同期機能を停止して権限も要求しない。
 // 将来再公開する場合は、manifestの権限・OAuth設定・Google APIホスト権限も併せて戻すこと。
 const GOOGLE_DRIVE_SYNC_AVAILABLE = false;

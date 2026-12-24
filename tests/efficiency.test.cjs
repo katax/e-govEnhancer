@@ -235,18 +235,37 @@ test('another context replacing an existing key invalidates sizes before evictio
   assert.ok(await worker.readCachedLiteLaw('C'));
 });
 
+test('catalog hits resolve without a remote search', async () => {
+  const rows = [{ lawId: 'local', lawName: '民法' }];
+  const realm = vm.createContext({ AbortController, setTimeout, clearTimeout,
+    chrome: { runtime: { sendMessage: async message => {
+      assert.equal(message.type, 'egov-search-law-catalog');
+      assert.equal(message.query, '民法');
+      return rows;
+    } } },
+    fetch: () => assert.fail('Unexpected remote search'),
+  });
+  vm.runInContext(read('shared/egov-shared.js'), realm);
+  const request = realm.EgovShared.createLawSearch().start('民法');
+  assert.equal(await request.promise, rows);
+});
+
 test('search shares an in-flight query and rejects stale results even if transport ignores abort', async () => {
   const calls = [];
   const realm = vm.createContext({ AbortController, setTimeout, clearTimeout,
+    chrome: { runtime: { sendMessage: async () => null } },
     fetch: (url, options) => new Promise(resolve => calls.push({ url, options, resolve })),
   });
   vm.runInContext(read('shared/egov-shared.js'), realm);
   const search = realm.EgovShared.createLawSearch();
   const first = search.start('old');
   assert.equal(search.start('old'), first);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 1);
   const next = search.start('new');
   assert.equal(calls[0].options.signal.aborted, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
   calls[1].resolve(new Response('{"laws":[{"law_id":"new"}]}'));
   await next.promise;
   calls[0].resolve(new Response('{"laws":[{"law_id":"old"}]}'));

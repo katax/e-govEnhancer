@@ -5,13 +5,43 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   const googleDriveSyncCard = document.getElementById('googleDriveSyncCard');
-  // 一般公開版ではGoogle Drive同期を停止し、manifestからidentity / alarms / OAuth関連設定も外している。
+  // 一般公開版ではGoogle Drive同期を停止し、manifestからidentity / OAuth関連設定も外している。
   // APIクォータ、プライバシー説明、認証運用を整えて再公開する場合は、background.jsの機能フラグと
   // manifestの権限・OAuth設定・Google APIホスト権限も併せて戻すこと。
   const GOOGLE_DRIVE_SYNC_OPTIONS_VISIBLE = false;
   googleDriveSyncCard.hidden = !GOOGLE_DRIVE_SYNC_OPTIONS_VISIBLE;
 
   const smoothToggle = document.getElementById('smoothScrollToggle');
+  const refreshCatalog = document.getElementById('refreshLawCatalog');
+  const catalogStatus = document.getElementById('lawCatalogStatus');
+  function displayCatalogInfo({ count, lastFull, lastDelta }) {
+    const updated = Math.max(lastFull || 0, lastDelta || 0);
+    document.getElementById('lawCatalogCount').textContent = (count || 0).toLocaleString('ja-JP') + '件';
+    document.getElementById('lawCatalogUpdated').textContent = updated ? new Date(updated).toLocaleString('ja-JP') : '未取得';
+  }
+  chrome.runtime.sendMessage({ type: 'egov-law-catalog-info' }).then(displayCatalogInfo)
+    .catch(() => {
+      document.getElementById('lawCatalogCount').textContent = '不明';
+      document.getElementById('lawCatalogUpdated').textContent = '不明';
+      catalogStatus.textContent = '取得状況を読み込めませんでした。';
+    });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.lawCatalogSummary?.newValue) displayCatalogInfo(changes.lawCatalogSummary.newValue);
+  });
+  refreshCatalog.addEventListener('click', async () => {
+    refreshCatalog.disabled = true;
+    catalogStatus.textContent = '法令一覧を取得しています…';
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'egov-refresh-law-catalog' });
+      if (!result?.ok) throw Error();
+      displayCatalogInfo(result);
+      catalogStatus.textContent = '法令一覧を更新しました。';
+    } catch {
+      catalogStatus.textContent = '全件取得に失敗しました。時間をおいて再度お試しください。';
+    } finally {
+      refreshCatalog.disabled = false;
+    }
+  });
   const liteModeDefaultToggle = document.getElementById('liteModeDefaultToggle');
   const hideLawSidebarDefaultToggle = document.getElementById('hideLawSidebarDefaultToggle');
   const readingModeDefaultToggle = document.getElementById('readingModeDefaultToggle');

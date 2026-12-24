@@ -1294,6 +1294,23 @@
     };
   }
 
+  function pageFavoriteFields({ lawId, lawName, lawNum = '', lawType = '' }) {
+    const suffix = lawName.match(/[（(]\s*((?:明治|大正|昭和|平成|令和)[^（）()]*?号)\s*[）)]\s*$/);
+    if (suffix) lawName = lawName.slice(0, suffix.index).trim();
+    lawNum = (lawNum || suffix?.[1] || '').trim().replace(/^[（(](.*)[）)]$/, '$1').trim();
+    return { lawId, lawName, lawNum, lawType: lawType || lawTypeFromId(lawId), folderId: null };
+  }
+
+  function lawTypeFromId(lawId) {
+      const code = lawId.slice(3);
+      if (code === 'CONSTITUTION') return 'Constitution';
+      if (/^AC|^(CO|IO|DF|DT|DH)1000000/.test(code)) return 'Act';
+      if (/^(CO|IO|DF|DT|DH)/.test(code)) return 'CabinetOrder';
+      if (/^M/.test(code)) return 'MinisterialOrdinance';
+      if (/^R/.test(code)) return 'Rule';
+      return '';
+  }
+
   async function searchLawsByTitle(query, { limit = 31, signal } = {}) {
     const url =
       `${LAW_BASE_URL}/api/2/laws?law_title=${encodeURIComponent(query)}` +
@@ -1306,22 +1323,58 @@
 
   function createLawSearch() {
     let active = null;
+    function clearTimers(request) {
+      clearTimeout(request.timer);
+      clearTimeout(request.noticeTimer);
+    }
     function cancel() {
       if (!active) return;
       active.controller.abort();
-      clearTimeout(active.timer);
+      clearTimers(active);
       active = null;
     }
-    function start(query) {
-      if (active?.query === query && !active.settled) return active;
+    function start(query, status) {
+      if (active?.query === query && !active.settled) {
+        active.status = status;
+        if (active.slow) showNotice(active);
+        return active;
+      }
       cancel();
-      const request = { query, controller: new AbortController(), settled: false };
+      const request = { query, status, controller: new AbortController(), settled: false };
       active = request;
       request.isCurrent = () => active === request;
-      request.timer = setTimeout(() => request.controller.abort(), 20000);
-      request.promise = searchLawsByTitle(query, { signal: request.controller.signal })
-        .finally(() => { request.settled = true; clearTimeout(request.timer); });
+      request.noticeTimer = setTimeout(() => showNotice(request), 10000);
+      request.promise = searchCatalog(request)
+        .finally(() => { request.settled = true; clearTimers(request); });
       return request;
+    }
+    async function searchCatalog(request) {
+      const { query, controller } = request;
+      const local = chrome.runtime.sendMessage({ type: 'egov-search-law-catalog', query }).catch(() => null);
+      let delay;
+      const rows = await Promise.race([local, new Promise(resolve => {
+        delay = setTimeout(() => resolve(null), 3000);
+      })]);
+      clearTimeout(delay);
+      controller.signal.throwIfAborted();
+      if (Array.isArray(rows)) return rows;
+      request.timer = setTimeout(() => {
+        controller.abort(new DOMException('e-Govの検索がタイムアウトしました（90秒）。時間をおいて再度検索してください。', 'TimeoutError'));
+      }, 90000);
+      const online = searchLawsByTitle(query, { signal: controller.signal });
+      try {
+        return await Promise.any([local.then(result => {
+          if (!Array.isArray(result)) throw Error('No catalog');
+          controller.abort();
+          return result;
+        }), online]);
+      } catch (error) {
+        throw error.errors[1];
+      }
+    }
+    function showNotice(request) {
+      request.slow = true;
+      if (request.status?.isConnected) request.status.textContent = 'e-Gov検索中… 応答に時間がかかっています';
     }
     return Object.freeze({ start, cancel });
   }
@@ -1773,6 +1826,31 @@
         (_, branch) => `の${parseJapaneseReferenceNumber(branch)}`)}`);
   }
 
+  const pendingMemoLayouts = new WeakSet();
+  function scheduleHighlightMemoLayout(popup) {
+    if (!popup || pendingMemoLayouts.has(popup)) return;
+    pendingMemoLayouts.add(popup);
+    requestAnimationFrame(() => {
+      pendingMemoLayouts.delete(popup);
+      if (popup.isConnected) positionHighlightMemoEditor(popup);
+    });
+  }
+
+  function positionHighlightMemoEditor(popup) {
+    const editor = popup.querySelector('.egov-ext-text-highlight-memo-editor.is-visible');
+    if (!editor) return;
+    const padding = 8;
+    const viewportWidth = document.documentElement.clientWidth;
+    editor.style.maxWidth = `${Math.max(0, viewportWidth - padding * 2)}px`;
+    const popupRect = popup.getBoundingClientRect();
+    const width = editor.getBoundingClientRect().width;
+    const origin = popupRect.left + popup.clientLeft;
+    const preferredLeft = origin + width <= viewportWidth - padding
+      ? origin : popupRect.right - popup.clientLeft - width;
+    const left = Math.max(padding, Math.min(preferredLeft, viewportWidth - padding - width));
+    editor.style.setProperty('--egov-memo-left', `${left - origin}px`);
+  }
+
   function createHighlightHitIndex(rangesByColor, sequenceForRange) {
     const byArticle = new Map();
     const shared = [];
@@ -1863,6 +1941,8 @@
     runReferenceWork,
     collectSearchTextSegments,
     configureReferenceClickable,
+    positionHighlightMemoEditor,
+    scheduleHighlightMemoLayout,
     createHighlightHitIndex,
     DEFINITION_PATTERNS,
     escapeHtml,
@@ -1880,6 +1960,8 @@
     getReferenceTargetKeyFromEgovUrl,
     getLiteLawDataUrl,
     getLawFields,
+    pageFavoriteFields,
+    lawTypeFromId,
     getReferenceDomParts,
     getReverseReferenceScopeFlags,
     getNormalizedTextSignature,

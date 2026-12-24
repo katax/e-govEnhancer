@@ -241,17 +241,25 @@
   let scrollBehavior = 'instant';
   chrome.storage.local.get([
     'scrollBehavior',
+    'readingModeDefault',
+    'readingControlsVisible',
+    'hideLawSidebarDefault',
     'sectionHeaderColorEnabled',
     'sectionHeaderStickyEnabled',
     ARTICLE_BOOKMARKS_STORAGE_KEY,
   ], (data) => {
     if (data.scrollBehavior === 'smooth') scrollBehavior = 'smooth';
+    if (getCurrentLawIdFromUrl()) {
+      app.applyReadingDefaults(data);
+      if (data.hideLawSidebarDefault === true) applyDefaultLawSidebarVisibility();
+    }
     document.documentElement.toggleAttribute('data-egov-section-header-color-off', data.sectionHeaderColorEnabled === false);
     document.documentElement.toggleAttribute('data-egov-section-header-sticky-off', data.sectionHeaderStickyEnabled === false);
     articleBookmarksCache = normalizeArticleBookmarks(data[ARTICLE_BOOKMARKS_STORAGE_KEY]);
     articleBookmarksLoaded = true;
   });
   chrome.storage.onChanged.addListener((changes, area) => {
+    app.updateReadingPreference(changes, area);
     if (area === 'local') {
       if (changes.scrollBehavior) scrollBehavior = changes.scrollBehavior.newValue;
       if (changes.sectionHeaderColorEnabled) {
@@ -1413,7 +1421,6 @@
     popup.style.left = `${Math.max(viewportPadding, left)}px`;
     popup.style.top = `${Math.max(viewportPadding, top)}px`;
     popup.classList.toggle('memo-above', clientY > window.innerHeight / 2);
-    popup.classList.toggle('memo-align-right', left + 550 > window.innerWidth - viewportPadding);
   }
 
   function findTextHighlightAtPoint(clientX, clientY, memoOnly = false) {
@@ -1477,6 +1484,7 @@
       textarea.dataset.initialValue = textarea.value;
     }
     editor.classList.add('is-visible');
+    globalThis.EgovShared.positionHighlightMemoEditor(textHighlightPopup);
     button?.setAttribute('aria-expanded', 'true');
     updateTextHighlightMemoDirtyState();
     if (focus) {
@@ -1863,7 +1871,10 @@
     });
     window.addEventListener('resize', () => {
       textHighlightHitTestCache = null;
-      if (!hideTextHighlightPopup()) scheduleTextHighlightTargetOutline();
+      if (!hideTextHighlightPopup()) {
+        globalThis.EgovShared.scheduleHighlightMemoLayout(textHighlightPopup);
+        scheduleTextHighlightTargetOutline();
+      }
       clearTextHighlightMemoHover({ immediate: true });
     });
     window.addEventListener('pagehide', () => {
@@ -2371,13 +2382,11 @@
   }
 
   function getCurrentLawInfo() {
-    return {
+    return shared.pageFavoriteFields({
       lawId: getCurrentLawIdFromUrl(),
       lawName: getCurrentLawName(),
-      lawNum: '',
-      lawType: '',
-      folderId: null,
-    };
+      lawNum: document.getElementById('lawTitleNo')?.textContent?.trim(),
+    });
   }
 
   async function setCurrentLawFavorite(shouldFavorite) {
@@ -2673,11 +2682,9 @@
       return button;
     });
 
-    let anchor = document.getElementById('egov-ext-favorite-header-badge');
-    buttons.forEach((button) => {
-      if (anchor?.parentElement === host) anchor.insertAdjacentElement('afterend', button);
-      else host.appendChild(button);
-      anchor = button;
+    const group = app.initializeReadingControls(host);
+    buttons.forEach((button, index) => {
+      if (group.children[index] !== button) group.insertBefore(button, group.children[index] || null);
     });
     updateHeaderToggleButtonStates();
     return buttons;
@@ -7517,8 +7524,8 @@
       const query = input.value.trim();
       if (!query) lawSearch.cancel();
       if (!query) return;
-      const request = lawSearch.start(query);
       statusEl.textContent = '検索中…';
+      const request = lawSearch.start(query, statusEl);
       statusEl.className   = 'egov-ext-result';
       listEl.style.setProperty('display', 'none', 'important');
       results      = [];
@@ -7964,19 +7971,12 @@
   }
 
   function applyDefaultLawSidebarVisibility() {
-    chrome.storage.local.get(['hideLawSidebarDefault', 'readingModeDefault'], ({ hideLawSidebarDefault, readingModeDefault }) => {
-      if (readingModeDefault === true && !document.documentElement.classList.contains('egov-reading-mode')) {
-        globalThis.EgovApp?.toggleReadingMode();
-      }
-      if (hideLawSidebarDefault !== true || setLawRevisionAreaExpanded(true)) return;
-
-      const observer = new MutationObserver(() => {
-        if (!setLawRevisionAreaExpanded(true)) return;
-        observer.disconnect();
-      });
-      observer.observe(document.documentElement, { childList: true, subtree: true });
-      setTimeout(() => observer.disconnect(), 10000);
+    if (setLawRevisionAreaExpanded(true)) return;
+    const observer = new MutationObserver(() => {
+      if (setLawRevisionAreaExpanded(true)) observer.disconnect();
     });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    setTimeout(() => observer.disconnect(), 10000);
   }
 
   function setupArticleBookmarkFeatures() {
@@ -8066,7 +8066,6 @@
       });
     }, 1800);
     runWhenIdle(ensureShortcutGuide, 900);
-    runWhenIdle(applyDefaultLawSidebarVisibility, 900);
     runWhenIdle(setupFavoriteHeaderBadge, 1200);
     runWhenIdle(setupArticleBookmarkFeatures, 1600);
     setupTextHighlightInteractions();

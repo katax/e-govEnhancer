@@ -829,6 +829,7 @@ mark.egov-ext-mark-current {
   font-weight: 700 !important;
   line-height: 1 !important;
   letter-spacing: 0 !important;
+  white-space: nowrap !important;
   cursor: pointer !important;
   vertical-align: middle !important;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease !important;
@@ -1827,7 +1828,7 @@ body[data-egov-paren-mode] .egov-ext-muted-paren.egov-ext-muted-paren-link.egov-
 #egov-ext-text-highlight-popup .egov-ext-text-highlight-memo-editor {
   position: absolute !important;
   top: calc(100% + 6px) !important;
-  left: 0 !important;
+  left: var(--egov-memo-left, 0px) !important;
   display: none !important;
   box-sizing: border-box !important;
   width: min(540px, calc(100vw - 16px)) !important;
@@ -1845,11 +1846,6 @@ body[data-egov-paren-mode] .egov-ext-muted-paren.egov-ext-muted-paren-link.egov-
 #egov-ext-text-highlight-popup.memo-above .egov-ext-text-highlight-memo-editor {
   top: auto !important;
   bottom: calc(100% + 6px) !important;
-}
-
-#egov-ext-text-highlight-popup.memo-align-right .egov-ext-text-highlight-memo-editor {
-  right: 0 !important;
-  left: auto !important;
 }
 
 #egov-ext-text-highlight-popup .egov-ext-text-highlight-memo-input {
@@ -2089,7 +2085,7 @@ footer.toolbar-main.egov-ext-footer-host :is(.egov-normal-cache-status button, b
 
 html.egov-reading-mode #rootbar { display: contents !important; }
 html.egov-reading-mode #rootbar > :not(#egov-ext-header-controls),
-html.egov-reading-mode #egov-ext-header-controls > :not(.egov-ext-header-toggle-button),
+html.egov-reading-mode #egov-ext-header-controls > :not(.egov-ext-header-toggle-button):not(.egov-reading-controls-toggle):not(.egov-reading-actions),
 html.egov-reading-mode :is(#titlebar, #revision > .revisionmeta, #provisionoptions) {
   display: none !important;
 }
@@ -2103,13 +2099,62 @@ html.egov-reading-mode #egov-ext-header-controls {
   top: 12px;
   right: 16px;
   max-width: calc(100vw - 32px);
-  flex-wrap: wrap;
   justify-content: flex-end;
   row-gap: 6px;
-  opacity: .4;
+  opacity: 1;
   transition: opacity .15s;
 }
-html.egov-reading-mode #egov-ext-header-controls:is(:hover, :has(:focus-visible)) { opacity: 1; }
+.egov-reading-actions { display: contents; }
+html:not(.egov-reading-mode) .egov-reading-controls-toggle { display: none !important; }
+html.egov-reading-mode #egov-ext-header-controls {
+  flex-wrap: nowrap;
+  --slide-time: 260ms;
+}
+html.egov-reading-mode #egov-ext-header-controls > .egov-reading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: inherit;
+  clip-path: inset(-4px -4px -4px 0);
+  opacity: .3;
+  transition: opacity .15s;
+}
+html.egov-reading-mode #egov-ext-header-controls:is(:hover, :has(:focus-visible)) > * { opacity: 1 !important; }
+html.egov-reading-mode.egov-reading-controls-hidden #egov-ext-header-controls {
+  --slide-time: 220ms;
+  pointer-events: none;
+}
+html.egov-reading-mode.egov-reading-controls-hidden #egov-ext-header-controls > .egov-reading-actions {
+  clip-path: inset(-4px -4px -4px 100%);
+  visibility: hidden;
+}
+html.egov-reading-mode .egov-reading-controls-toggle {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  flex: 0 0 28px !important; width: 28px !important; height: 30px !important;
+  margin: 0 !important; padding: 0 !important;
+  border: 1px solid rgba(25, 118, 210, .32) !important; border-radius: 5px !important;
+  background: #f4f9ff !important; color: #1565c0 !important;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, .5) !important;
+  font: 700 18px/1 sans-serif !important; cursor: pointer !important;
+  position: relative; z-index: 1; min-width: 0; box-sizing: border-box;
+  pointer-events: auto; align-self: flex-start;
+  opacity: .3 !important; transition: opacity .15s ease !important;
+}
+html.egov-reading-mode #egov-ext-law-ref-mode-button { white-space: nowrap !important; flex-shrink: 0 !important; }
+html.egov-reading-mode.egov-reading-controls-hidden #egov-ext-header-controls > .egov-reading-controls-toggle {
+  transform: translateX(var(--slide-distance, 0px));
+}
+@media (prefers-reduced-motion: no-preference) {
+  html.egov-reading-mode #egov-ext-header-controls.egov-controls-animate > .egov-reading-actions {
+    transition: clip-path var(--slide-time) cubic-bezier(.25,.8,.25,1),
+      visibility var(--slide-time), opacity .15s;
+  }
+  html.egov-reading-mode #egov-ext-header-controls.egov-controls-animate > .egov-reading-controls-toggle {
+    transition: transform var(--slide-time) cubic-bezier(.25,.8,.25,1), opacity .15s !important;
+  }
+}
 html.egov-reading-mode :is(#content, #sidebar, #revision) {
   height: 100dvh !important;
 }
@@ -2127,7 +2172,7 @@ html.egov-reading-mode #sidebar { top: 0 !important; }
   color: #fff;
   font: 14px/1.5 sans-serif;
   cursor: pointer;
-  opacity: .55;
+  opacity: .45;
   transition: opacity .15s;
 }
 #egov-restore-view:is(:hover, :focus-visible) { opacity: 1; }

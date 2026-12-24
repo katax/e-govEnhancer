@@ -133,6 +133,7 @@
 
   let lawTitleText = fallbackLawName;
   let lawNumText = '';
+  let favoriteLawType = '';
   let currentRevisionId = revisionIdParam;
   let revisions = [];
   let anchorCounts = new Map();
@@ -491,6 +492,7 @@
     'sectionHeaderColorEnabled',
     'sectionHeaderStickyEnabled',
     'readingModeDefault',
+    'readingControlsVisible',
     LITE_FONT_SIZE_KEY,
     LITE_CONTENT_WIDTH_KEY,
     'lawRefClickEnabled',
@@ -515,13 +517,15 @@
     externalReferencesAutoEnable = stored[EXTERNAL_REFERENCES_AUTO_ENABLE_KEY] === true;
     articleBookmarksCache = normalizeArticleBookmarks(stored[ARTICLE_BOOKMARKS_STORAGE_KEY]);
     articleBookmarksLoaded = true;
-    if (stored.readingModeDefault === true && !document.documentElement.classList.contains('egov-reading-mode')) {
-      app.toggleReadingMode();
+    if (!embeddedMode && !referenceBodyMode) {
+      app.initializeReadingControls();
+      app.applyReadingDefaults(stored);
     }
     if (articleElementsCache.length) renderLiteArticleBookmarkGutters();
     syncViewerToggleButtons();
   }).catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
+    app.updateReadingPreference(changes, area);
     if (area === 'local' && changes.sectionHeaderColorEnabled) {
       document.documentElement.toggleAttribute('data-egov-section-header-color-off', changes.sectionHeaderColorEnabled.newValue === false);
       syncLawHeadingStickyOffsets();
@@ -1721,6 +1725,7 @@
     const body = law.querySelector('LawBody') || law;
     lawTitleText = getNodeText(firstChildOfTag(body, 'LawTitle')) || fallbackLawName;
     lawNumText = getNodeText(law.querySelector('LawNum')) || getNodeText(doc.querySelector('law_info > law_num')) || '';
+    favoriteLawType = getNodeText(doc.querySelector('law_info > law_type')) || law.getAttribute('LawType') || '';
     anchorCounts = new Map();
     buildTocItems(firstChildOfTag(body, 'TOC'));
     const content = childElements(body).map((child) => {
@@ -2312,8 +2317,8 @@
       compareFocusedIndex = -1;
       return;
     }
-    const request = compareLawSearch.start(query);
     status.textContent = '検索中...';
+    const request = compareLawSearch.start(query, status);
     resultsEl.innerHTML = '';
     compareResults = [];
     compareResultButtons = [];
@@ -5342,13 +5347,12 @@
 
   async function toggleFavorite() {
     const favorites = await getFavorites();
-    const result = toggleFavoriteRecord(favorites, {
+    const result = toggleFavoriteRecord(favorites, shared.pageFavoriteFields({
       lawId,
-      lawName: lawTitleText,
-      lawNum: lawNumText,
-      lawType: '',
-      folderId: null,
-    });
+      lawName: localRule?.title || lawTitleText,
+      lawNum: localRule?.lawNum || lawNumText,
+      lawType: localRule?.lawType || favoriteLawType,
+    }));
     showToast(result.isFavorite ? 'お気に入りに追加しました' : 'お気に入りから削除しました');
     const saved = await persistLocal({ favorites }, { errorLabel: 'お気に入りの保存' });
     await refreshFavoriteButton();
