@@ -414,6 +414,12 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // 検索欄を初期化してから、履歴・設定と起動モードを並行して取得する。
+  let savedAliases = {};
+  async function refreshSavedAliases() {
+    const ids = [...new Set([...favorites, ...openedLawHistory].map(item => item.lawId))];
+    if (!ids.length) return;
+    savedAliases = await chrome.runtime.sendMessage({ type: 'egov-saved-law-aliases', ids }).catch(() => null) || {};
+  }
   shared.updateLawCatalog();
   const popupDataReady = chrome.storage.local.get(popupStorageKeys).catch(() => ({}));
   const popupModeReady = chrome.storage.session.get('requestedPopupMode')
@@ -438,6 +444,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (historyMode === 'favorites' && isShortcutQuery(searchInput.value)) updateShortcutStatus();
       else if (historyMode) showHistoryPanel(historyMode);
       else if (!isComposing && !searchInput.value.trim()) showEmptyState();
+    }
+  });
+  historiesReady.then(refreshSavedAliases);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && (changes.lawCatalogSummary || changes.favorites || changes.openedLawHistory)) {
+      refreshSavedAliases();
     }
   });
   Promise.all([historiesReady, popupModeReady]).then(([, mode]) => {
@@ -1718,7 +1730,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const matches = new Map();
       for (const law of [...favorites, ...openedLawHistory]) {
         if (!law?.lawId || matches.has(law.lawId)) continue;
-        if (normalize(law.lawName).includes(normalizedQuery) || normalize(law.lawNum).includes(normalizedQuery)) {
+        if (normalize(law.lawName).includes(normalizedQuery) || normalize(law.lawNum).includes(normalizedQuery) ||
+            savedAliases[law.lawId]?.some(alias => alias.includes(normalizedQuery))) {
           matches.set(law.lawId, law);
         }
       }

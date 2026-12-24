@@ -1,4 +1,5 @@
 (() => {
+  // Keep the previous cache key so an upgrade can search the old snapshot.
   const url = 'https://laws.e-gov.go.jp/api/1/lawlists/1';
   const day = 86400000;
   const fullInterval = 30 * day;
@@ -7,7 +8,7 @@
   let catalog;
   let reading;
   let loading;
-  const pendingUrl = url + '?pending';
+  let version = 1;
   let scheduled = [];
   let queue = Promise.resolve();
   let queued = 0;
@@ -28,8 +29,9 @@
 
   const normalize = value => value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
   function index(rows, timestamp) {
-    return { timestamp, entries: rows.map(([lawId, lawName, lawNum]) => ({
+    return { timestamp, entries: rows.map(([lawId, lawName, lawNum, aliases = [], lawType]) => ({
       lawId, lawName, lawNum, name: normalize(lawName), number: normalize(lawNum),
+      aliases: aliases.map(normalize), lawType,
     })) };
   }
 
@@ -37,7 +39,7 @@
   const decode = text => text.trim().replace(/&(amp|lt|gt|quot|apos);/g, (_, key) => entities[key]);
 
   function summary() {
-    return { lastFull, lastDelta, count };
+    return { lastFull, lastDelta, count, version };
   }
 
   async function loadCatalog() {
@@ -61,7 +63,7 @@
     scheduled = stored.lawCatalogScheduled || [];
     const info = stored.lawCatalogSummary;
     if (info) {
-      ({ lastFull, lastDelta, count } = info);
+      ({ lastFull, lastDelta, count, version = 1 } = info);
     } else {
       const previous = await loadCatalog();
       if (previous) {
@@ -132,10 +134,10 @@
       if (row && row[1] === lawName && row[2] === lawNum) changes.delete(lawId);
     }
     if (!changes.size) return null;
-    const rows = catalog.entries.map(({ lawId, lawName, lawNum }) => {
+    const rows = catalog.entries.map(({ lawId, lawName, lawNum, aliases, lawType }) => {
       const replacement = changes.get(lawId)?.row;
       changes.delete(lawId);
-      return replacement || [lawId, lawName, lawNum];
+      return [...(replacement || [lawId, lawName, lawNum]), aliases, lawType];
     });
     return rows.concat(Array.from(changes.values(), item => item.row));
   }
@@ -162,6 +164,35 @@
     return Math.max(lastFull ? Math.min(checkedAt + day, lastFull + fullInterval) : 0, nextAttempt);
   }
 
+  async function downloadCatalog() {
+    const rows = [];
+    const ids = new Set();
+    let total;
+    for (let offset = 0; ; ) {
+      const endpoint = 'https://laws.e-gov.go.jp/api/2/laws?limit=12000&response_format=json&offset=' + offset;
+      const page = JSON.parse(await download(endpoint));
+      total ??= page.total_count;
+      if (!Number.isInteger(total) || total !== page.total_count || !Array.isArray(page.laws) ||
+          !page.laws.length || page.count !== page.laws.length) throw Error('Invalid catalog page');
+      for (const law of page.laws) {
+        const info = law.law_info;
+        const revision = law.current_revision_info || law.revision_info;
+        if (!info?.law_id || ids.has(info.law_id) || !revision?.law_title || !info.law_num) {
+          throw Error('Invalid catalog entry');
+        }
+        ids.add(info.law_id);
+        if (revision.repeal_status !== 'None') continue;
+        const aliases = (revision.abbrev || '').split(',').map(value => value.trim()).filter(Boolean);
+        rows.push([info.law_id, revision.law_title, info.law_num, aliases, info.law_type]);
+      }
+      if (ids.size === total) break;
+      if (page.next_offset !== offset + page.count || ids.size > total) throw Error('Incomplete catalog');
+      offset = page.next_offset;
+    }
+    if (!rows.length) throw Error('Empty catalog');
+    return rows;
+  }
+
   async function refresh(full, missing) {
     const now = Date.now();
     nextAttempt = now + retryDelay(lastFull && !missing);
@@ -177,15 +208,13 @@
         full = true;
       }
     }
+    if (full) rows = await downloadCatalog();
+    await publish(rows, now, full, future);
     if (full) {
-      // Store before replying: the requesting popup can close at any point.
-      const xml = await download(url);
+      fullGeneration++;
       const cache = await caches.open('egov-law-catalog-v1');
-      const pending = { xml, timestamp: now };
-      await cache.put(pendingUrl, Response.json(pending));
-      return pending;
+      await cache.delete(url + '?pending').catch(() => {});
     }
-    await publish(rows, now, false, future);
     return { ok: true };
   }
 
@@ -200,7 +229,7 @@
   async function publish(rows, now, full, future = scheduled) {
     if (rows) await saveRows(rows, full ? now : lastFull);
     scheduled = future;
-    if (full) lastFull = now;
+    if (full) { lastFull = now; version = 2; }
     else lastDelta = now;
     checkedAt = now;
     failures = nextAttempt = 0;
@@ -210,31 +239,6 @@
     });
   }
 
-  async function pendingList() {
-    const cache = await caches.open('egov-law-catalog-v1');
-    const response = await cache.match(pendingUrl);
-    if (!response) return null;
-    const pending = await response.json();
-    if (pending.timestamp > lastFull && Date.now() - pending.timestamp < day) return pending;
-    await cache.delete(pendingUrl);
-    return null;
-  }
-
-  async function commit({ timestamp, rows }) {
-    await ready();
-    const pending = await pendingList();
-    if (!pending || pending.timestamp !== timestamp) return { ok: lastFull >= timestamp };
-    const cache = await caches.open('egov-law-catalog-v1');
-    if (!Array.isArray(rows) || !rows.length) {
-      await cache.delete(pendingUrl);
-      return { ok: false };
-    }
-    await publish(rows, timestamp, true);
-    fullGeneration++;
-    await cache.delete(pendingUrl);
-    return { ok: true };
-  }
-
   function ready() {
     return reading ??= read().catch(error => console.warn('法令一覧の読み込み失敗', error));
   }
@@ -242,47 +246,12 @@
   async function prepareUpdate(force, missing) {
     await ready();
     const now = Date.now();
-    const pending = await pendingList();
-    if (pending && !force) return pending;
     await applyScheduled(now);
     if (missing && !force && await loadCatalog()) return { ok: true };
-    if (!force && (now < nextAttempt || (!missing && now < dueAt()))) return { ok: true };
-    return refresh(force || missing || !lastFull || failures >= 2 ||
+    if (!force && (now < nextAttempt || (!missing && version === 2 && now < dueAt()))) return { ok: true };
+    return refresh(force || missing || version !== 2 || !lastFull || failures >= 2 ||
       now - lastFull >= fullInterval || now - checkedAt >= 7 * day, missing);
   }
-
-  // Only one connected page receives a snapshot for parsing. Disconnecting
-  // releases the queue without deleting the pending XML.
-  chrome.runtime.onConnect.addListener(port => {
-    if (port.name !== 'egov-law-catalog') return;
-    let closed = false;
-    let finish;
-    port.onDisconnect.addListener(() => {
-      closed = true;
-      finish?.(null);
-    });
-    const send = result => { if (!closed) port.postMessage(result); };
-    function begin(message) {
-      port.onMessage.removeListener(begin);
-      const force = message.force === true && port.sender.url === chrome.runtime.getURL('options.html');
-      const generation = fullGeneration;
-      enqueue(async () => {
-        await ready();
-        if (generation !== fullGeneration) return { ok: true };
-        const result = await prepareUpdate(force, message.missing === true);
-        if (!result?.xml || closed) return result;
-        const reply = await new Promise(resolve => {
-          const timer = setTimeout(() => resolve(null), 15000);
-          finish = value => { clearTimeout(timer); resolve(value); };
-          port.onMessage.addListener(finish);
-          send(result);
-        });
-        if (!reply || reply.timestamp !== result.timestamp) return { ok: false };
-        return commit(reply);
-      }).then(send, () => send({ ok: false }));
-    }
-    port.onMessage.addListener(begin);
-  });
 
   async function search(query) {
     await ready();
@@ -296,17 +265,33 @@
     const key = normalize(query);
     const hits = [];
     for (const entry of data.entries) {
-      const { name, number } = entry;
-      if (!name.includes(key) && !number.includes(key)) continue;
-      const rank = name === key || number === key ? 0 : name.startsWith(key) ? 1 : 2;
+      const { name, number, aliases } = entry;
+      if (!name.includes(key) && !number.includes(key) && !aliases?.some(alias => alias.includes(key))) continue;
+      const rank = name === key || number === key || aliases?.includes(key) ? 0
+        : name.startsWith(key) || aliases?.some(alias => alias.startsWith(key)) ? 1 : 2;
       hits.push({ entry, rank });
     }
     hits.sort((a, b) => a.rank - b.rank || a.entry.name.length - b.entry.name.length);
-    return hits.slice(0, 31).map(({ entry: { lawId, lawName, lawNum } }) =>
-      ({ lawId, lawName, lawNum, lawType: EgovShared.lawTypeFromId(lawId) }));
+    return hits.slice(0, 31).map(({ entry: { lawId, lawName, lawNum, lawType } }) =>
+      ({ lawId, lawName, lawNum, lawType: lawType || EgovShared.lawTypeFromId(lawId) }));
   }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (message?.type === 'egov-check-law-catalog') {
+      const force = message.force === true && sender.url === chrome.runtime.getURL('options.html');
+      const generation = fullGeneration;
+      enqueue(() => generation === fullGeneration
+        ? prepareUpdate(force, message.missing === true) : { ok: true })
+        .then(respond, () => respond({ ok: false }));
+      return true;
+    }
+    if (message?.type === 'egov-saved-law-aliases') {
+      const ids = new Set(message.ids);
+      loadCatalog().then(data => respond(Object.fromEntries((data?.entries || [])
+        .filter(entry => ids.has(entry.lawId) && entry.aliases.length)
+        .map(entry => [entry.lawId, entry.aliases]))));
+      return true;
+    }
     if (message?.type === 'egov-law-catalog-info') {
       ready().then(() => respond(summary()));
       return true;

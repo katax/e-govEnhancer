@@ -1321,48 +1321,13 @@
     return extractLaws(data);
   }
 
-  function parseCatalogRows(xml) {
-    const doc = new DOMParser().parseFromString(xml, 'application/xml');
-    const root = doc.documentElement;
-    const rows = [];
-    if (root.localName === 'DataRoot' && !doc.querySelector('parsererror') &&
-        root.querySelector(':scope > Result > Code')?.textContent.trim() === '0') {
-      for (const item of root.querySelectorAll(':scope > ApplData > LawNameListInfo')) {
-        const row = ['LawId', 'LawName', 'LawNo'].map(tag => item.querySelector(tag)?.textContent.trim());
-        if (row.some(value => !value)) {
-          rows.length = 0;
-          break;
-        }
-        rows.push(row);
-      }
-    }
-    return rows;
-  }
-
   let catalogUpdate;
   function updateLawCatalog({ force = false, missing = false } = {}) {
     if (catalogUpdate) return catalogUpdate;
-    catalogUpdate = new Promise(resolve => {
-      const port = chrome.runtime.connect({ name: 'egov-law-catalog' });
-      port.onDisconnect.addListener(() => {
-        if (chrome.runtime.lastError) console.warn(chrome.runtime.lastError.message);
-        resolve(false);
-      });
-      port.onMessage.addListener(message => {
-        if (message.xml) {
-          try {
-            const rows = parseCatalogRows(message.xml);
-            port.postMessage({ timestamp: message.timestamp, rows });
-            return;
-          } catch (error) {
-            console.warn('法令一覧の解析失敗', error);
-          }
-        }
-        resolve(message.ok === true);
-        port.disconnect();
-      });
-      port.postMessage({ force, missing });
-    }).catch(() => false).finally(() => { catalogUpdate = null; });
+    catalogUpdate = chrome.runtime.sendMessage({ type: 'egov-check-law-catalog', force, missing })
+      .then(result => result?.ok === true)
+      .catch(() => false)
+      .finally(() => { catalogUpdate = null; });
     return catalogUpdate;
   }
 
