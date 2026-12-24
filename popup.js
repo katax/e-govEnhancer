@@ -414,6 +414,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // 検索欄を初期化してから、履歴・設定と起動モードを並行して取得する。
+  shared.updateLawCatalog();
   const popupDataReady = chrome.storage.local.get(popupStorageKeys).catch(() => ({}));
   const popupModeReady = chrome.storage.session.get('requestedPopupMode')
     .then(({ requestedPopupMode }) => {

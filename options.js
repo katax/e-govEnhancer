@@ -32,9 +32,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     refreshCatalog.disabled = true;
     catalogStatus.textContent = '法令一覧を取得しています…';
     try {
-      const result = await chrome.runtime.sendMessage({ type: 'egov-refresh-law-catalog' });
-      if (!result?.ok) throw Error();
-      displayCatalogInfo(result);
+      if (!await globalThis.EgovShared.updateLawCatalog({ force: true })) throw Error();
+      displayCatalogInfo(await chrome.runtime.sendMessage({ type: 'egov-law-catalog-info' }));
       catalogStatus.textContent = '法令一覧を更新しました。';
     } catch {
       catalogStatus.textContent = '全件取得に失敗しました。時間をおいて再度お試しください。';

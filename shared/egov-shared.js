@@ -1321,6 +1321,51 @@
     return extractLaws(data);
   }
 
+  function parseCatalogRows(xml) {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const root = doc.documentElement;
+    const rows = [];
+    if (root.localName === 'DataRoot' && !doc.querySelector('parsererror') &&
+        root.querySelector(':scope > Result > Code')?.textContent.trim() === '0') {
+      for (const item of root.querySelectorAll(':scope > ApplData > LawNameListInfo')) {
+        const row = ['LawId', 'LawName', 'LawNo'].map(tag => item.querySelector(tag)?.textContent.trim());
+        if (row.some(value => !value)) {
+          rows.length = 0;
+          break;
+        }
+        rows.push(row);
+      }
+    }
+    return rows;
+  }
+
+  let catalogUpdate;
+  function updateLawCatalog({ force = false, missing = false } = {}) {
+    if (catalogUpdate) return catalogUpdate;
+    catalogUpdate = new Promise(resolve => {
+      const port = chrome.runtime.connect({ name: 'egov-law-catalog' });
+      port.onDisconnect.addListener(() => {
+        if (chrome.runtime.lastError) console.warn(chrome.runtime.lastError.message);
+        resolve(false);
+      });
+      port.onMessage.addListener(message => {
+        if (message.xml) {
+          try {
+            const rows = parseCatalogRows(message.xml);
+            port.postMessage({ timestamp: message.timestamp, rows });
+            return;
+          } catch (error) {
+            console.warn('法令一覧の解析失敗', error);
+          }
+        }
+        resolve(message.ok === true);
+        port.disconnect();
+      });
+      port.postMessage({ force, missing });
+    }).catch(() => false).finally(() => { catalogUpdate = null; });
+    return catalogUpdate;
+  }
+
   function createLawSearch() {
     let active = null;
     function clearTimers(request) {
@@ -1350,24 +1395,26 @@
     }
     async function searchCatalog(request) {
       const { query, controller } = request;
-      const local = chrome.runtime.sendMessage({ type: 'egov-search-law-catalog', query }).catch(() => null);
-      let delay;
-      const rows = await Promise.race([local, new Promise(resolve => {
-        delay = setTimeout(() => resolve(null), 3000);
-      })]);
-      clearTimeout(delay);
+      const lookup = () => chrome.runtime.sendMessage({ type: 'egov-search-law-catalog', query }).catch(() => null);
+      const rows = await lookup();
       controller.signal.throwIfAborted();
       if (Array.isArray(rows)) return rows;
+      // Only a missing index races the online search. Its download outlives the query.
+      const local = updateLawCatalog({ missing: true }).then(async ok => {
+        if (!ok || request.settled) throw Error('No catalog');
+        controller.signal.throwIfAborted();
+        const result = await lookup();
+        if (!Array.isArray(result)) throw Error('No catalog');
+        return result;
+      });
       request.timer = setTimeout(() => {
         controller.abort(new DOMException('e-Govの検索がタイムアウトしました（90秒）。時間をおいて再度検索してください。', 'TimeoutError'));
       }, 90000);
       const online = searchLawsByTitle(query, { signal: controller.signal });
       try {
-        return await Promise.any([local.then(result => {
-          if (!Array.isArray(result)) throw Error('No catalog');
-          controller.abort();
-          return result;
-        }), online]);
+        const result = await Promise.any([local, online]);
+        controller.abort();
+        return result;
       } catch (error) {
         throw error.errors[1];
       }
@@ -1984,6 +2031,7 @@
     readCachedLiteLawXml,
     searchLawsByTitle,
     createLawSearch,
+    updateLawCatalog,
     sortReferenceSources,
     splitReferenceTargetKey,
     mergeLawReferences,
