@@ -644,7 +644,7 @@ body[data-reference-viewer-open="true"]:not([data-compare-mode="on"])[data-conte
   position: fixed;
   left: 16px;
   bottom: 16px;
-  z-index: 2147483646;
+  z-index: 2147483644;
   border: 1px solid #b9c7da;
   border-radius: 999px;
   background: #ffffff;

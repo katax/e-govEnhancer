@@ -73,7 +73,7 @@ test('favorites above the combined limit fail without truncating or mutating inp
 
 test('memo merge retains other laws and resolves identical IDs by modification time',()=>{
   const local=notes({[law]:[note('newer',20,'local'),note('older',10),note('equal',10,'local')],[other]:[note('untouched',5)]});
-  const incoming=notes({[law]:[note('newer',10,'old'),note('older',20,'imported'),note('equal',10,'remote'),note('added',1)]});
+  const incoming=notes({[law]:[note('newer',10,'old'),note('older',20,'imported'),note('equal',10,'remote'),{...note('added',1),x:1,y:2}]});
   const original=JSON.stringify([local,incoming]);
   const result=mergeTextHighlightsImport(local,incoming);
   const byId=new Map(result.laws[law].map(row=>[row.id,row]));
@@ -93,7 +93,7 @@ test('empty imports are no-ops for merge, and invalid data is rejected',()=>{
 
 test('combined memo count is checked without dropping any records',()=>{
   const local=notes({[law]:Array.from({length:10000},(_,i)=>note('n'+i,1))});
-  assert.throws(()=>mergeTextHighlightsImport(local,notes({[law]:[note('extra',2)]})),/最大 10000/);
+  assert.throws(()=>mergeTextHighlightsImport(local,notes({[law]:[{...note('extra',2),x:1,y:2}]})),/最大 10000/);
   assert.equal(local.laws[law].length,10000);
 });
 
@@ -102,4 +102,27 @@ test('retired external file modules and options are no longer wired into the ext
   for(const file of ['shared/external-files.js','shared/external-files-background.js','shared/external-files-options.js']) assert.equal(fs.existsSync(path.join(root,file)),false);
   assert.doesNotMatch(fs.readFileSync(path.join(root,'options.html'),'utf8'),/ExternalFileSettings|external-files/);
   assert.doesNotMatch(fs.readFileSync(path.join(root,'background.js'),'utf8').split('\n')[0],/external-files/);
+});
+
+test('merge joins exact notes once, preserves color and skips intersections',()=>{
+  const local=notes({[law]:[{...note('a',1),x:2,y:6}]});
+  const imported=notes({[law]:[
+    {...note('b',2),x:2,y:6,c:'pink'}, {...note('c',3),x:1,y:3},
+    {...note('d',4),x:3,y:4}, {...note('e',5),x:6,y:7},
+    {...note('long',6,'x'.repeat(2000)),x:2,y:6},
+  ]});
+  const stats={};
+  const result=mergeTextHighlightsImport(local,imported,stats);
+  assert.deepEqual(stats,{joined:2,skipped:2});
+  assert.equal(result.laws[law].length,2);
+  assert.equal(result.laws[law][0].m,'a\n\nb\n\n'+'x'.repeat(2000));
+  assert.equal(result.laws[law][0].c,'yellow');
+  assert.deepEqual(clone(mergeTextHighlightsImport(result,imported)),clone(result));
+});
+
+test('cross-paragraph overlap uses numeric order and separate supplement scopes',()=>{
+  const local=notes({[law]:[{...note('a',1),u:'2.1',v:'10.1'}]});
+  const incoming=notes({[law]:[{...note('b',2),u:'9.2',v:'9.2'},
+    {...note('c',3),u:'suppl::9.2',v:'suppl::9.2'}]});
+  assert.deepEqual(clone(mergeTextHighlightsImport(local,incoming).laws[law].map(r=>r.id)),['c','a']);
 });

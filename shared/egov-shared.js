@@ -1550,7 +1550,25 @@
     return `${normalized.length.toString(36)}-${(hash >>> 0).toString(36)}`;
   }
 
+  const restoredUnionText = new WeakMap();
+  function restoreHighlightUnion(record, restore, getText) {
+    // Verify each original quote before joining. Never bridge a gap after a revision.
+    const ranges = record.parts.map(part => restore(part));
+    if (ranges.some(range => !range)) return null;
+    ranges.sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b));
+    const union = ranges[0].cloneRange();
+    for (const range of ranges.slice(1)) {
+      if (union.comparePoint(range.startContainer, range.startOffset) !== 0) return null;
+      if (union.compareBoundaryPoints(Range.END_TO_END, range) < 0) {
+        union.setEnd(range.endContainer, range.endOffset);
+      }
+    }
+    restoredUnionText.set(record, getText(union));
+    return union;
+  }
+
   function textHighlightQuoteMatches(text, record) {
+    if (record.parts) return !!text && restoredUnionText.get(record) === text;
     return !!text && !!record.q && text.length === record.l
       && (record.z ? text.startsWith(record.q) && text.endsWith(record.z) : text === record.q)
       && (!record.w || getNormalizedTextSignature(text) === record.w);
@@ -1907,9 +1925,34 @@
     };
   }
 
+  async function saveUserData(operation) {
+    const reply = await chrome.runtime.sendMessage({ type: 'egov-save-user-data', operation });
+    if (!reply?.ok) throw Object.assign(new Error(reply?.error || '保存に失敗しました'), reply?.details);
+    return reply.result;
+  }
+
+  function initializeMemoInput(input, memo) {
+    // maxlength applies to user input. Assign the full imported text programmatically.
+    input.value = memo;
+    if (input.value.length < input.maxLength) return;
+    const hint = input.parentElement.querySelector('.egov-ext-text-highlight-memo-hint');
+    if (!hint) return;
+    const original = hint.textContent;
+    const updateHint = () => {
+      hint.textContent = input.value.length >= input.maxLength
+        ? '手入力は2,000文字までです。本文を短くすると追記できます。'
+        : original;
+    };
+    updateHint();
+    input.addEventListener('input', updateHint);
+  }
+
   global.EgovShared = Object.freeze({
+    initializeMemoInput,
+    saveUserData,
     formatTocArticleNumbers,
     REVERSE_REFERENCE_SOURCE,
+    restoreHighlightUnion,
     textHighlightQuoteMatches,
     recoverTextHighlightQuoteRange,
     readTextHighlightStorage,

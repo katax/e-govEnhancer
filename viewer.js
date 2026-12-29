@@ -3770,12 +3770,11 @@
     const offset = Math.round(locationRecord.offset * 10000) / 10000;
     if (favorites[index].lastArticleKey === locationRecord.articleKey &&
         favorites[index].lastArticleOffset === offset) return;
-    favorites[index] = {
-      ...favorites[index],
+    const position = {
       lastArticleKey: locationRecord.articleKey,
       lastArticleOffset: offset,
     };
-    await persistLocal({ favorites }, { errorLabel: '閲覧位置の保存' });
+    await shared.saveUserData({ kind: 'favorite', lawId, position }).catch(error => console.warn(error));
   }
 
   function scheduleLiteFavoriteScrollSave() {
@@ -4648,27 +4647,14 @@
     let selectionMode = 'none';
     let visibleIndexes = rows.map((_row, index) => index);
 
+    const renderSelection = app.createListSelection(rowElements, status);
     function updateRows({ scroll = false } = {}) {
-      visibleIndexes = [];
-      rowElements.forEach((rowEl, index) => {
-        const visible = !prefix || shortcutCodes[index].startsWith(prefix);
-        rowEl.hidden = !visible;
-        if (visible) visibleIndexes.push(index);
-      });
+      visibleIndexes = renderSelection.filter(prefix, shortcutCodes);
       if (selectedVisibleIndex >= visibleIndexes.length) {
         selectedVisibleIndex = -1;
         selectionMode = 'none';
       }
-      rowElements.forEach((rowEl) => rowEl.classList.remove('is-selected', 'is-pointer-selected'));
-      const selectedIndex = visibleIndexes[selectedVisibleIndex];
-      const selected = Number.isInteger(selectedIndex) ? rowElements[selectedIndex] : null;
-      if (selectionMode === 'keyboard') selected?.classList.add('is-selected');
-      if (selectionMode === 'pointer') selected?.classList.add('is-pointer-selected');
-      if (selectionMode === 'keyboard') selected?.setAttribute('aria-selected', 'true');
-      rowElements.filter((rowEl) => rowEl !== selected).forEach((rowEl) => rowEl.removeAttribute('aria-selected'));
-      if (selectionMode !== 'keyboard') selected?.removeAttribute('aria-selected');
-      status.hidden = !prefix;
-      status.textContent = prefix ? `入力: ${prefix.toUpperCase()}（${visibleIndexes.length}件）` : '';
+      const selected = renderSelection.select(visibleIndexes[selectedVisibleIndex], selectionMode);
       if (scroll) (selected || rowElements[visibleIndexes[0]])?.scrollIntoView({ block: 'nearest' });
     }
 
@@ -4713,7 +4699,7 @@
     list.addEventListener('pointermove', (event) => {
       const rowEl = event.target.closest('.lite-bookmark-row');
       const rowIndex = rowEl ? Number(rowEl.dataset.index) : -1;
-      const visibleIndex = visibleIndexes.indexOf(rowIndex);
+      const visibleIndex = renderSelection.indexOf(rowIndex);
       if (visibleIndex < 0) {
         if (selectionMode === 'pointer') {
           selectedVisibleIndex = -1;
@@ -4880,27 +4866,14 @@
       });
     }
 
+    const renderSelection = app.createListSelection(rowElements, status);
     function updateRows({ scroll = false } = {}) {
-      visibleIndexes = [];
-      rowElements.forEach((rowEl, index) => {
-        const visible = !prefix || shortcutCodes[index].startsWith(prefix);
-        rowEl.hidden = !visible;
-        if (visible) visibleIndexes.push(index);
-      });
+      visibleIndexes = renderSelection.filter(prefix, shortcutCodes);
       if (selectedVisibleIndex >= visibleIndexes.length) {
         selectedVisibleIndex = -1;
         selectionMode = 'none';
       }
-      rowElements.forEach((rowEl) => rowEl.classList.remove('is-selected', 'is-pointer-selected'));
-      const selectedIndex = visibleIndexes[selectedVisibleIndex];
-      const selected = Number.isInteger(selectedIndex) ? rowElements[selectedIndex] : null;
-      if (selectionMode === 'keyboard') selected?.classList.add('is-selected');
-      if (selectionMode === 'pointer') selected?.classList.add('is-pointer-selected');
-      if (selectionMode === 'keyboard') selected?.setAttribute('aria-selected', 'true');
-      rowElements.filter((rowEl) => rowEl !== selected).forEach((rowEl) => rowEl.removeAttribute('aria-selected'));
-      if (selectionMode !== 'keyboard') selected?.removeAttribute('aria-selected');
-      status.hidden = !prefix;
-      status.textContent = prefix ? `入力: ${prefix.toUpperCase()}（${visibleIndexes.length}件）` : '';
+      const selected = renderSelection.select(visibleIndexes[selectedVisibleIndex], selectionMode);
       if (scroll) (selected || rowElements[visibleIndexes[0]])?.scrollIntoView({ block: 'nearest' });
       if (selected) {
         const selectedRowIndex = visibleIndexes[selectedVisibleIndex];
@@ -4947,7 +4920,7 @@
     list.addEventListener('pointermove', (event) => {
       const rowEl = event.target.closest('.lite-bookmark-row');
       const rowIndex = rowEl ? Number(rowEl.dataset.index) : -1;
-      const visibleIndex = visibleIndexes.indexOf(rowIndex);
+      const visibleIndex = renderSelection.indexOf(rowIndex);
       if (visibleIndex < 0) {
         if (selectionMode === 'pointer') {
           selectedVisibleIndex = -1;
@@ -5353,8 +5326,10 @@
       lawNum: localRule?.lawNum || lawNumText,
       lawType: localRule?.lawType || favoriteLawType,
     }));
-    showToast(result.isFavorite ? 'お気に入りに追加しました' : 'お気に入りから削除しました');
-    const saved = await persistLocal({ favorites }, { errorLabel: 'お気に入りの保存' });
+    const saved = await shared.saveUserData({
+      kind: 'favorite', lawId, enabled: result.isFavorite, record: result.isFavorite ? favorites[0] : null,
+    }).catch(() => null);
+    showToast(!saved ? 'お気に入りを保存できませんでした' : result.isFavorite ? 'お気に入りに追加しました' : 'お気に入りから削除しました');
     await refreshFavoriteButton();
     if (saved && result.isFavorite) {
       updateLiteFavoriteLocation();
@@ -5476,6 +5451,7 @@
       root: contentEl,
       lawId,
       enabled: textHighlightsEnabled,
+      notify: showToast,
       onBeforeOpen() {
         hideLiteTooltip(true);
         hideReferencesPopup();

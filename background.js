@@ -1,4 +1,4 @@
-importScripts('shared/egov-shared.js', 'shared/normal-cache-fallback-background.js', 'shared/normal-response-cache-background.js',
+importScripts('shared/egov-shared.js', 'shared/transfer-data.js', 'shared/egov-app.js', 'shared/user-data-background.js', 'shared/normal-cache-fallback-background.js', 'shared/normal-response-cache-background.js',
   'shared/law-update-check.js', 'shared/law-update-check-background.js', 'shared/inyo-api-background.js',
   'shared/local-references-background.js', 'shared/definition-cache-background.js', 'shared/court-rule-catalog.js',
   'shared/law-catalog-background.js');
@@ -326,7 +326,7 @@ function sanitizeGoogleDriveHighlightRecord(raw) {
     z: String(raw.z || '').slice(-128),
     p: String(raw.p || '').slice(-32),
     n: String(raw.n || '').slice(0, 32),
-    m: String(raw.m || '').slice(0, 2000),
+    m: String(raw.m || ''),
     t: sanitizeSyncTimestamp(raw.t),
     u: String(raw.u).slice(0, 120),
     v: String(raw.v).slice(0, 120),

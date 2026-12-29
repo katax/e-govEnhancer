@@ -366,12 +366,104 @@ document.addEventListener('DOMContentLoaded', async () => {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  async function chooseJsonExportFile(filename) {
+  // FileSystemFileHandle supports structured cloning in IndexedDB.
+  async function backupHandle(key, handle) {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('egov-backup-targets', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('files');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('files', handle ? 'readwrite' : 'readonly');
+        const store = tx.objectStore('files');
+        const request = handle ? store.put(handle, key) : store.get(key);
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  function bindBackup(kind, saveAs, exportData, ui) {
+    const overwrite = document.getElementById('overwrite' + kind + 'Btn');
+    const permit = document.getElementById('permit' + kind + 'Btn');
+    const target = document.getElementById('target' + kind);
+    const access = { mode: 'readwrite' };
+    let file;
+    let busy = false;
+    let generation = 0;
+
+    async function refresh(reload = true) {
+      if (busy || document.hidden) return;
+      const version = ++generation;
+      let saved, allowed = false, prompt = false;
+      let label = '前回の保存先なし';
+      try {
+        saved = reload ? await backupHandle(kind) : file;
+        if (saved) {
+          label = '前回の保存先：' + saved.name;
+          const permission = await saved.queryPermission(access);
+          if (permission === 'granted') {
+            await saved.getFile();
+            allowed = true;
+          } else {
+            prompt = permission === 'prompt';
+            label += prompt ? '（再許可が必要です）' : '（アクセスできません。保存先を選び直してください）';
+          }
+        }
+      } catch (error) {
+        label += error?.name === 'NotFoundError' ? '（ファイルが見つかりません）' : '（保存先を確認できません）';
+      }
+      if (version !== generation) return;
+      file = saved;
+      overwrite.disabled = !allowed;
+      permit.hidden = !prompt;
+      if (target.textContent !== label) target.textContent = label;
+    }
+
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      ++generation;
+      overwrite.disabled = saveAs.disabled = permit.disabled = true;
+      ui.clearStatus();
+      ui.setSummary('');
+      try {
+        if (action === 'permit') {
+          await file.requestPermission(access);
+          return;
+        }
+        const previous = action === 'overwrite' ? file : null;
+        if (action === 'overwrite' && !previous) return;
+        await exportData(previous);
+      } catch (error) {
+        ui.setStatus(error.fileSaved ? error.message : error.name === 'NotFoundError'
+          ? '保存先が見つかりません。「名前を付けて保存」で選び直してください。'
+          : '保存に失敗しました：' + error.message, 'error');
+      } finally {
+        busy = false;
+        saveAs.disabled = permit.disabled = false;
+        refresh();
+      }
+    }
+    overwrite.addEventListener('click', () => run('overwrite'));
+    saveAs.addEventListener('click', () => run('saveAs'));
+    permit.addEventListener('click', () => run('permit'));
+    window.addEventListener('focus', () => refresh());
+    document.addEventListener('visibilitychange', () => refresh());
+    setInterval(() => { if (file && permit.hidden) refresh(false); }, 5000);
+    refresh();
+  }
+
+  async function chooseJsonExportFile(filename, kind) {
     if (typeof window.showSaveFilePicker !== 'function') return undefined;
 
     try {
       return await window.showSaveFilePicker({
-        id: 'egov-personal-data-export',
+        id: 'egov-' + kind,
         suggestedName: filename,
         types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }],
       });
@@ -381,15 +473,47 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  async function saveJsonExport(file, filename, text) {
+  async function saveJsonExport(file, filename, text, kind, previous) {
     if (!file) {
       downloadJson(filename, text);
       return;
     }
 
-    const writable = await file.createWritable();
-    await writable.write(text);
-    await writable.close();
+    await navigator.locks.request('egov-backup-write', async () => {
+      const otherKey = kind === 'Favorites' ? 'TextHighlights' : 'Favorites';
+      const other = await backupHandle(otherKey);
+      if (other && await file.isSameEntry(other)) {
+        throw new Error('お気に入りとメモには別々のファイルを指定してください。');
+      }
+      if (previous) {
+        const latest = await backupHandle(kind);
+        if (!latest || !await file.isSameEntry(latest)) {
+          throw new Error('別の画面で保存先が変更されました。保存先を確認してください。');
+        }
+      }
+      const snapshot = await file.getFile();
+      if (previous || snapshot.size) {
+        const expected = kind === 'Favorites' ? FAVORITES_EXPORT_TYPE : TEXT_HIGHLIGHTS_EXPORT_TYPE;
+        let type;
+        try { type = JSON.parse(await snapshot.text())?.type; }
+        catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+        if (type !== expected) {
+          throw new Error('ファイルの種類が異なるか、内容を確認できません。別の名前で保存してください。');
+        }
+      }
+      const writable = await file.createWritable();
+      try {
+        await writable.write(text);
+        await writable.close();
+      } catch (error) {
+        await writable.abort().catch(() => {});
+        throw error;
+      }
+      if (!previous) {
+        try { await backupHandle(kind, file); }
+        catch { throw Object.assign(new Error('ファイルは保存しましたが、保存先を記憶できませんでした。'), { fileSaved: true }); }
+      }
+    });
   }
 
   function isNonEmptyString(value) {
@@ -558,8 +682,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     ].join(' / ');
   }
 
-  const { isTextHighlightLawId, validateFavoritesImport, validateTextHighlightsImport, buildTextHighlightsSummary,
-    mergeFavoritesImport, mergeTextHighlightsImport } = globalThis.EgovTransferData;
+  const { isTextHighlightLawId, validateFavoritesImport, validateTextHighlightsImport, buildTextHighlightsSummary } = globalThis.EgovTransferData;
 
   async function reloadLawTabsIfConfirmed() {
     const ok = window.confirm('設定を反映するため、開いている e-Gov 法令ページをリロードしますか？');
@@ -577,12 +700,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  async function exportFavorites() {
+  async function exportFavorites(previous) {
     clearTransferStatus();
     setTransferSummary('');
 
     const filename = `e-GovEnhancerFav-${formatDateForFileName()}.json`;
-    const file = await chooseJsonExportFile(filename);
+    const file = previous || await chooseJsonExportFile(filename, 'favorites');
     if (file === null) return;
 
     const {
@@ -600,7 +723,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       folderCollapsed: isPlainObject(folderCollapsed) ? folderCollapsed : {},
     };
 
-    await saveJsonExport(file, filename, `${JSON.stringify(payload, null, 2)}\n`);
+    await saveJsonExport(file, filename, `${JSON.stringify(payload, null, 2)}\n`, 'Favorites', previous);
 
     setTransferStatus('お気に入りを JSON でエクスポートしました。', 'success');
     setTransferSummary(buildExportSummary(payload));
@@ -647,24 +770,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         mergeOptions.overwriteFolder = window.confirm(`登録済みの法令 ${duplicateCount} 件のフォルダを、読み込み元の設定で一括上書きしますか？\n\nOK：読み込み元で上書き（未分類の場合は未分類に移動）\nキャンセル：既存の設定を維持して続行`);
       }
     }
-    const result = merge ? mergeFavoritesImport({ type: FAVORITES_EXPORT_TYPE, version: FAVORITES_EXPORT_VERSION,
-      favorites: current.favorites || [], favFolders: current.favFolders || [], folderCollapsed: current.folderCollapsed || {} }, validated, mergeOptions) : validated;
-    await chrome.storage.local.set({
-      favorites: result.favorites,
-      favFolders: result.favFolders,
-      folderCollapsed: result.folderCollapsed,
+    const result = await globalThis.EgovShared.saveUserData({
+      kind: 'importFavorites', incoming: validated, merge, mergeOptions,
     });
-
     setTransferStatus(merge ? 'お気に入りをマージしました。' : 'お気に入りを置き換えました。', 'success');
     setTransferSummary(buildExportSummary(result));
   }
 
-  async function exportTextHighlights() {
+  async function exportTextHighlights(previous) {
     clearTextHighlightsTransferStatus();
     setTextHighlightsTransferSummary('');
 
     const filename = `e-GovEnhancerHighlightsMemos-${formatDateForFileName()}.json`;
-    const file = await chooseJsonExportFile(filename);
+    const file = previous || await chooseJsonExportFile(filename, 'highlights');
     if (file === null) return;
 
     const stored = await chrome.storage.local.get(null);
@@ -687,9 +805,47 @@ document.addEventListener('DOMContentLoaded', async () => {
       laws: payload.laws,
     };
 
-    await saveJsonExport(file, filename, `${JSON.stringify(exportPayload, null, 2)}\n`);
+    await saveJsonExport(file, filename, `${JSON.stringify(exportPayload, null, 2)}\n`, 'TextHighlights', previous);
     setTextHighlightsTransferStatus('メモとハイライトを JSON で保存しました。', 'success');
     setTextHighlightsTransferSummary(buildTextHighlightsSummary(payload.summary));
+  }
+
+  function chooseMemoConflict(conflict, index, count) {
+    const dialog = document.getElementById('memo-conflict');
+    dialog.querySelector('[data-progress]').textContent =
+      (conflict.lawName || '法令名不明') + '（' + (index + 1) + '/' + count + '）';
+    for (const side of ['current', 'incoming']) {
+      const panel = dialog.querySelector('[data-' + side + ']');
+      panel.replaceChildren();
+      for (const record of conflict[side]) {
+        const item = document.createElement('article');
+        const location = document.createElement('strong');
+        const color = { yellow: '黄', green: '緑', pink: 'ピンク' }[record.c];
+        location.textContent = color + '　' + record.u + '（' + (record.x + 1) + '文字目）～ ' +
+          record.v + '（' + record.y + '文字目）';
+        const quote = document.createElement('blockquote');
+        quote.textContent = record.q + (record.z ? '…' + record.z : '');
+        const memo = document.createElement('p');
+        memo.textContent = record.m || '（メモなし）';
+        item.append(location, quote, memo);
+        panel.append(item);
+      }
+      panel.scrollTop = 0;
+    }
+    dialog.querySelector('[value="union"]').disabled = !!conflict.disconnected;
+    dialog.querySelector('[value="incoming"]').disabled = !!conflict.incomingOverlap;
+    const tooLong = conflict.memo.length > 2000;
+    dialog.querySelector('[data-explanation]').textContent =
+      (conflict.disconnected ? '移動前後の範囲が離れているため、マージできません。'
+        : 'マージすると両方の範囲を含む1件になり、現在の色を残して本文を空行でつなぎます。') +
+      (conflict.incomingOverlap ? '取り込み側の範囲同士が重なるため、そのまま置き換えることはできません。' : '') +
+      (tooLong ? '結合後も全文を保存します。手入力は2,000文字までです。' : '') +
+      '片方を残すと、もう片方は保存されません。すべて選択した後に保存します。';
+    dialog.returnValue = 'cancel';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue || 'cancel'), { once: true });
+      dialog.showModal();
+    });
   }
 
   async function importTextHighlights(file) {
@@ -720,28 +876,34 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const summary = buildTextHighlightsSummary(validated.summary);
     const merge = document.getElementById('textHighlightsImportMode').value === 'merge';
-    const ok = window.confirm(`${merge ? '現在のメモとハイライトを残してマージしますか？同じIDは更新日時の新しい内容を採用します（同時刻は現在の内容）。' : '現在のメモとハイライトを、読み込んだ内容に置き換えますか？'}\n\n読み込みファイル：${summary}`);
+    const ok = window.confirm(`${merge ? '現在のメモとハイライトを残してマージしますか？同じIDは新しい内容を優先し、統合元の更新や移動先での重複は確認します。別IDで範囲が同じ場合は2,000文字を超えてもメモを全文結合します。一部重なる場合は個別に確認します。' : '現在のメモとハイライトを、読み込んだ内容に置き換えますか？'}\n\n読み込みファイル：${summary}`);
     if (!ok) {
       setTextHighlightsTransferStatus('読み込みをキャンセルしました。', 'info');
       return;
     }
 
-    const current = await chrome.storage.local.get(null);
-    const currentKeys = Object.keys(current).filter((key) => key.startsWith(TEXT_HIGHLIGHTS_STORAGE_PREFIX));
-    const result = merge ? mergeTextHighlightsImport({ type: TEXT_HIGHLIGHTS_EXPORT_TYPE, version: TEXT_HIGHLIGHTS_EXPORT_VERSION,
-      laws: Object.fromEntries(currentKeys.map(key => [key.slice(TEXT_HIGHLIGHTS_STORAGE_PREFIX.length), current[key]])) }, validated) : validated;
-    const importedItems = {};
-    for (const [lawId, records] of Object.entries(result.laws)) {
-      if (merge && !Object.hasOwn(validated.laws, lawId)) continue;
-      importedItems[`${TEXT_HIGHLIGHTS_STORAGE_PREFIX}${lawId}`] = records;
+    const request = { kind: 'importHighlights', incoming: validated, merge };
+    let result = await globalThis.EgovShared.saveUserData(request);
+    if (result.conflicts) {
+      const ids = [...new Set(result.conflicts.map(conflict => conflict.lawId))];
+      const names = await chrome.runtime.sendMessage({ type: 'egov-conflict-law-names', ids }).catch(() => null);
+      const choices = [];
+      for (const [index, conflict] of result.conflicts.entries()) {
+        conflict.lawName = names?.[conflict.lawId];
+        const choice = await chooseMemoConflict(conflict, index, result.conflicts.length);
+        if (!['current', 'incoming', 'union'].includes(choice)) {
+          setTextHighlightsTransferStatus('取り込みを中止しました。変更はありません。', 'info');
+          return;
+        }
+        choices.push({ choice, current: conflict.current });
+      }
+      result = await globalThis.EgovShared.saveUserData({ ...request, choices });
     }
-    const importedKeys = new Set(Object.keys(importedItems));
-    if (importedKeys.size) await chrome.storage.local.set(importedItems);
-    const obsoleteKeys = currentKeys.filter((key) => !importedKeys.has(key));
-    if (!merge && obsoleteKeys.length) await chrome.storage.local.remove(obsoleteKeys);
-
+    const { summary: totals, stats } = result;
     setTextHighlightsTransferStatus(merge ? 'メモとハイライトをマージしました。' : 'メモとハイライトを置き換えました。', 'success');
-    setTextHighlightsTransferSummary(buildTextHighlightsSummary(result.summary));
+    const details = merge
+      ? ` / 結合 ${stats.joined}件 / 置き換え ${stats.replaced || 0}件 / 範囲の重複・判定不能で見送り ${stats.skipped}件` : '';
+    setTextHighlightsTransferSummary(buildTextHighlightsSummary(totals) + details);
   }
 
   async function readBundledReferencesForExport() {
@@ -990,11 +1152,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  exportFavoritesBtn.addEventListener('click', () => {
-    exportFavorites().catch((error) => {
-      setTransferStatus(`エクスポートに失敗しました: ${error.message}`, 'error');
-    });
-  });
+  bindBackup('Favorites', exportFavoritesBtn, exportFavorites, favoritesUi);
 
   importFavoritesBtn.addEventListener('click', () => {
     importFavoritesInput.value = '';
@@ -1008,11 +1166,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  exportTextHighlightsBtn.addEventListener('click', () => {
-    exportTextHighlights().catch((error) => {
-      setTextHighlightsTransferStatus(`保存に失敗しました: ${error.message}`, 'error');
-    });
-  });
+  bindBackup('TextHighlights', exportTextHighlightsBtn, exportTextHighlights, textHighlightsUi);
 
   importTextHighlightsBtn.addEventListener('click', () => {
     importTextHighlightsInput.value = '';

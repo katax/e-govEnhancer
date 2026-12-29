@@ -245,7 +245,7 @@
       overwrite.disabled = true;
       try {
         const overwriteLawIds = replaceConflicts && input.value === conflictCode ? conflictIds : [];
-        const updated = await saveLawShortcut(lawId, input.value, global.chrome.storage.local, { overwriteLawIds });
+        const updated = await global.EgovShared.saveUserData({ kind: 'shortcut', lawId, value: input.value, overwriteLawIds });
         onSaved?.(updated);
         dialog.close();
       } catch (failure) {
@@ -776,6 +776,43 @@
     });
   }
 
+  function createListSelection(rows, status) {
+    let lastPrefix, lastCodes, previous;
+    const indexes = [];
+    const positions = new Map();
+    return {
+      filter(prefix, codes) {
+        if (prefix === lastPrefix && codes === lastCodes) return indexes;
+        lastPrefix = prefix;
+        lastCodes = codes;
+        indexes.length = 0;
+        positions.clear();
+        rows.forEach((row, index) => {
+          const visible = !!codes[index] && codes[index].startsWith(prefix);
+          row.hidden = !visible;
+          if (visible) {
+            positions.set(index, indexes.length);
+            indexes.push(index);
+          }
+        });
+        status.hidden = !prefix;
+        status.textContent = prefix ? '入力: ' + prefix.toUpperCase() + '（' + indexes.length + '件）' : '';
+        return indexes;
+      },
+      indexOf(index) { return positions.get(index) ?? -1; },
+      select(index, mode) {
+        previous?.classList.remove('is-selected', 'is-pointer-selected');
+        previous?.removeAttribute('aria-selected');
+        previous = rows[index];
+        if (mode === 'keyboard') {
+          previous?.classList.add('is-selected');
+          previous?.setAttribute('aria-selected', 'true');
+        } else if (mode === 'pointer') previous?.classList.add('is-pointer-selected');
+        return previous;
+      },
+    };
+  }
+
   function bindOpenLawList({ dialog, list, status, rowElements, rows, historyExpanded = false,
     shortcutKeys, notify, closeDialog, reload }) {
     let prefix = '';
@@ -811,28 +848,14 @@
       list.focus({ preventScroll: true });
     }
 
+    const renderSelection = createListSelection(rowElements, status);
     function updateRows({ scroll = false } = {}) {
-      visibleIndexes = [];
-      rowElements.forEach((rowEl, index) => {
-        const code = shortcutCodes[index];
-        const visible = !!code && (!prefix || code.startsWith(prefix));
-        rowEl.hidden = !visible;
-        if (visible) visibleIndexes.push(index);
-      });
+      visibleIndexes = renderSelection.filter(prefix, shortcutCodes);
       if (selectedVisibleIndex >= visibleIndexes.length) {
         selectedVisibleIndex = -1;
         selectionMode = 'none';
       }
-      rowElements.forEach((rowEl) => rowEl.classList.remove('is-selected', 'is-pointer-selected'));
-      const selectedIndex = visibleIndexes[selectedVisibleIndex];
-      const selected = Number.isInteger(selectedIndex) ? rowElements[selectedIndex] : null;
-      if (selectionMode === 'keyboard') selected?.classList.add('is-selected');
-      if (selectionMode === 'pointer') selected?.classList.add('is-pointer-selected');
-      if (selectionMode === 'keyboard') selected?.setAttribute('aria-selected', 'true');
-      rowElements.filter((rowEl) => rowEl !== selected).forEach((rowEl) => rowEl.removeAttribute('aria-selected'));
-      if (selectionMode !== 'keyboard') selected?.removeAttribute('aria-selected');
-      status.hidden = !prefix;
-      status.textContent = prefix ? `入力: ${prefix.toUpperCase()}（${visibleIndexes.length}件）` : '';
+      const selected = renderSelection.select(visibleIndexes[selectedVisibleIndex], selectionMode);
       if (scroll) (selected || rowElements[visibleIndexes[0]])?.scrollIntoView({ block: 'nearest' });
     }
 
@@ -897,7 +920,7 @@
     list.addEventListener('pointermove', (event) => {
       const rowEl = event.target.closest('[data-row-kind]');
       const rowIndex = rowEl ? Number(rowEl.dataset.index) : -1;
-      const visibleIndex = visibleIndexes.indexOf(rowIndex);
+      const visibleIndex = renderSelection.indexOf(rowIndex);
       if (visibleIndex < 0) {
         if (selectionMode === 'pointer') {
           selectedVisibleIndex = -1;
@@ -994,6 +1017,7 @@
     updateReadingPreference,
     toggleReadingMode,
     handleFooterMenuKey,
+    createListSelection,
     bindOpenLawList,
     bindArticleJumpInput,
     getArticleJumpShortcutDigit,

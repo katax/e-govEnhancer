@@ -31,7 +31,7 @@
     }
     const stringFields = [
       ['h', 120, false], ['k', 100, false], ['q', 256, true], ['z', 128, false],
-      ['p', 32, false], ['n', 32, false], ['m', 2000, false],
+      ['p', 32, false], ['n', 32, false], ['m', Infinity, false],
     ];
     for (const [field, maxLength, required] of stringFields) {
       if (typeof raw[field] !== 'string' || (required && !raw[field]) || raw[field].length > maxLength) {
@@ -74,6 +74,21 @@
       sanitized.y = raw.y;
       sanitized.f = 2;
       if (raw.w) sanitized.w = raw.w;
+    }
+    if (raw.sources !== undefined) {
+      if (!Array.isArray(raw.sources) || raw.sources.some(source =>
+        !isNonEmptyString(source?.id) || source.id.length > 80 || !Number.isFinite(source.t) || source.t < 0)) {
+        throw new Error(path + ' の統合元情報が不正です。');
+      }
+      sanitized.sources = raw.sources.map(({id, t}) => ({id, t}));
+    }
+    if (raw.parts !== undefined) {
+      if (!Array.isArray(raw.parts) || raw.parts.length < 2) throw new Error(path + ' の結合範囲が不正です。');
+      sanitized.parts = raw.parts.map(part => {
+        if (!isPlainObject(part) || part.parts !== undefined) throw new Error(path + ' の結合範囲が不正です。');
+        const checked = sanitizeTextHighlightRecord({ ...sanitized, ...part, sources: undefined, m: '' }, path);
+        return quotePart(checked);
+      });
     }
     return sanitized;
   }
@@ -316,15 +331,231 @@
       folderCollapsed: Object.fromEntries(collapsed) });
   }
 
-  function mergeTextHighlightsImport(current, incoming) {
+  // Compare portable article/paragraph coordinates, including numbered branches.
+  const provisionOrder = new Intl.Collator('ja', { numeric: true });
+  function point(key, offset) {
+    const split = key.lastIndexOf('::');
+    const scope = split < 0 ? '' : key.slice(0, split);
+    const parts = key.slice(split < 0 ? 0 : split + 2).split('.');
+    return { scope, parts, offset };
+  }
+
+  function comparePoint(a, b) {
+    if (a.scope !== b.scope) return a.scope < b.scope ? -1 : 1;
+    for (let i = 0; i < Math.max(a.parts.length, b.parts.length); i++) {
+      const delta = provisionOrder.compare(a.parts[i] || '', b.parts[i] || '');
+      if (delta) return delta;
+    }
+    return a.offset - b.offset;
+  }
+
+  function quotePart({ u, v, x, y, q, z, l, w }) {
+    return { u, v, x, y, q, z, l, ...(w ? { w } : {}) };
+  }
+
+  function sourceVersions(records) {
+    const versions = new Map();
+    for (const record of records) {
+      // A merged record's own timestamp is not the revision of its original source.
+      const originals = record.sources?.length ? record.sources : [record];
+      for (const {id, t} of originals) {
+        versions.set(id, Math.max(versions.get(id) || 0, t));
+      }
+    }
+    return [...versions].map(([id, t]) => ({id, t}));
+  }
+
+  // Older exports have no provenance. A blank line is also the legacy merge separator.
+  const mayBeMerged = record => record.sources?.length || record.parts || record.m.includes('\n\n');
+
+  const sameRange = (a, b) => a.u === b.u && a.v === b.v && a.x === b.x && a.y === b.y;
+
+  // Link candidates both by overlapping positions and by the original note they update.
+  function resolvePartialGroups(lawId, merged, additions, interval, byStart, resolve, stats, owners) {
+    const entries = [...merged.values()].map(interval);
+    const originals = new Map(entries.map(entry => [entry.record.id, entry]));
+    for (const record of additions) entries.push({ ...interval(record), incoming: true });
+    entries.sort(byStart);
+    const root = entry => {
+      while (entry.parent) {
+        entry.parent = entry.parent.parent || entry.parent;
+        entry = entry.parent;
+      }
+      return entry;
+    };
+    const link = (a, b) => {
+      const left = root(a), right = root(b);
+      if (left !== right) right.parent = left;
+    };
+    let furthest;
+    for (const entry of entries) {
+      if (furthest && comparePoint(entry.start, furthest.end) < 0) link(furthest, entry);
+      if (!furthest || comparePoint(entry.end, furthest.end) > 0) furthest = entry;
+      const owner = entry.incoming && owners.get(entry.record.id);
+      if (owner) link(originals.get(owner.id), entry);
+    }
+    const groups = new Map();
+    for (const entry of entries) {
+      const key = root(entry);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(entry);
+    }
+    const handled = new Set();
+    for (const group of groups.values()) {
+      const current = group.filter(e => !e.incoming).map(e => e.record);
+      const incoming = group.filter(e => e.incoming).map(e => e.record);
+      if (!current.length || !incoming.length) continue;
+      const first = group[0];
+      const updates = incoming.filter(record => owners.has(record.id));
+      if (!updates.length && group.every(e => sameRange(e.record, first.record))) continue;
+      if (group.length === 2 && updates.length && !mayBeMerged(current[0])) {
+        merged.set(incoming[0].id, incoming[0]);
+        handled.add(incoming[0].id);
+        continue;
+      }
+      let last = first;
+      let disconnected = false;
+      let previousIncomingEnd;
+      let incomingOverlap = false;
+      for (const entry of group) {
+        if (comparePoint(entry.start, last.end) > 0) disconnected = true;
+        if (comparePoint(entry.end, last.end) > 0) last = entry;
+        if (entry.incoming) {
+          if (previousIncomingEnd && comparePoint(entry.start, previousIncomingEnd) < 0) incomingOverlap = true;
+          previousIncomingEnd = entry.end;
+        }
+      }
+      const texts = [];
+      for (const { m } of [...current, ...incoming]) {
+        if (m && !texts.some(text => ('\n\n' + text + '\n\n').includes('\n\n' + m + '\n\n'))) texts.push(m);
+      }
+      const memo = texts.join('\n\n');
+      const choice = resolve?.({ lawId, current, incoming, memo, disconnected, incomingOverlap }) || 'current';
+      for (const record of incoming) handled.add(record.id);
+      if (choice === 'current') {
+        stats.skipped += incoming.length;
+        continue;
+      }
+      for (const record of current) merged.delete(record.id);
+      if (choice === 'incoming' && !incomingOverlap) {
+        for (const record of incoming) merged.set(record.id, record);
+        stats.replaced = (stats.replaced || 0) + current.length;
+        continue;
+      }
+      if (choice !== 'union' || disconnected) throw new Error('結合の選択が不正です。');
+      const base = current[0];
+      const parts = group.flatMap(({record}) => record.parts || [quotePart(record)]);
+      const result = { ...first.record, sources: sourceVersions([...current, ...incoming]), id: base.id, c: base.c, m: memo, parts,
+        v: last.record.v, y: last.record.y, n: last.record.n,
+        z: last.record.z || last.record.q.slice(-128), t: Date.now() };
+      // For containment the outer quote alone fully describes the result.
+      if (first === last) {
+        Object.assign(result, quotePart(first.record));
+        if (first.record.parts) result.parts = first.record.parts;
+        else delete result.parts;
+      } else {
+        delete result.w;
+        if (result.u === result.v) result.l = result.y - result.x;
+      }
+      // A complete quote is available for short selections inside one paragraph.
+      if (result.parts && result.u === result.v && result.l <= 256) {
+        const chars = [];
+        let compatible = true;
+        for (const part of parts) {
+          if (part.u !== result.u || part.v !== result.v || part.y - part.x !== part.q.length) {
+            compatible = false;
+            break;
+          }
+          for (let j = 0; j < part.q.length; j++) {
+            const at = part.x - result.x + j;
+            if (chars[at] !== undefined && chars[at] !== part.q[j]) compatible = false;
+            chars[at] = part.q[j];
+          }
+        }
+        if (compatible && chars.join('').length === result.l) {
+          result.q = chars.join('');
+          result.z = '';
+          delete result.parts;
+        }
+      }
+      merged.set(base.id, result);
+      stats.joined++;
+    }
+    return additions.filter(record => !handled.has(record.id));
+  }
+
+  function mergeTextHighlightsImport(current, incoming, stats = {}, resolve = null) {
+    Object.assign(stats, { joined: 0, skipped: 0 });
     const local = validateTextHighlightsImport(current);
     const imported = validateTextHighlightsImport(incoming);
     const laws = { ...local.laws };
     for (const [lawId, records] of Object.entries(imported.laws)) {
       const merged = new Map((laws[lawId] || []).map(record => [record.id, record]));
+      const additions = [];
+      const owners = new Map();
+      const sources = new Map();
+      for (const owner of merged.values()) {
+        for (const source of owner.sources || []) sources.set(source.id, { owner, t: source.t });
+      }
       for (const record of records) {
         const existing = merged.get(record.id);
-        if (!existing || record.t > existing.t) merged.set(record.id, record);
+        const source = sources.get(record.id);
+        if (source && record.t <= source.t) continue;
+        if (existing && (!source || record.sources?.length) && record.t <= existing.t) continue;
+        const owner = existing || source?.owner;
+        if (owner && record.t === owner.t && sameRange(record, owner) &&
+            owner.m === record.m && owner.c === record.c) continue;
+        if (owner && !source && !mayBeMerged(owner) && sameRange(owner, record)) {
+          merged.set(record.id, record);
+          continue;
+        }
+        if (owner) owners.set(record.id, owner);
+        additions.push(record);
+      }
+
+      const interval = record => ({
+        record, start: point(record.u, record.x), end: point(record.v, record.y),
+      });
+      const byStart = (a, b) => comparePoint(a.start, b.start);
+      const remaining = resolve || owners.size
+        ? resolvePartialGroups(lawId, merged, additions, interval, byStart, resolve, stats, owners)
+        : additions;
+      const existing = [...merged.values()].map(interval).sort(byStart);
+      let cursor = 0;
+      let furthest = null;
+      let lastAdded = null;
+      // Sweep both lists in document order. Existing ranges always take priority.
+      for (const candidate of remaining.map(interval).sort(byStart)) {
+        const { start, end, record } = candidate;
+        if (start.scope !== end.scope || comparePoint(start, end) >= 0) {
+          stats.skipped++;
+          continue;
+        }
+        while (cursor < existing.length && comparePoint(existing[cursor].start, start) <= 0) {
+          const entry = existing[cursor++];
+          if (!furthest || comparePoint(entry.end, furthest.end) > 0) furthest = entry;
+        }
+        const hit = furthest && comparePoint(furthest.end, start) > 0 ? furthest
+          : lastAdded && comparePoint(lastAdded.end, start) > 0 ? lastAdded : null;
+        if (hit) {
+          const target = hit.record;
+          if (target.u !== record.u || target.v !== record.v || target.x !== record.x || target.y !== record.y) {
+            stats.skipped++;
+            continue;
+          }
+          const separator = '\n\n';
+          if (!record.m || (separator + target.m + separator).includes(separator + record.m + separator)) continue;
+          const memo = target.m ? target.m + separator + record.m : record.m;
+          target.sources = sourceVersions([target, record]);
+          target.m = memo;
+          target.t = Math.max(Date.now(), target.t, record.t);
+          stats.joined++;
+        } else if (cursor < existing.length && comparePoint(existing[cursor].start, end) < 0) {
+          stats.skipped++;
+        } else {
+          merged.set(record.id, record);
+          lastAdded = candidate;
+        }
       }
       laws[lawId] = [...merged.values()].sort((a, b) => b.t - a.t);
     }

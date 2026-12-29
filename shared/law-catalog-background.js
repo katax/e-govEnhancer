@@ -285,6 +285,30 @@
         .then(respond, () => respond({ ok: false }));
       return true;
     }
+    if (message?.type === 'egov-conflict-law-names') {
+      const ids = new Set(message.ids);
+      const names = {};
+      const add = (id, name) => {
+        if (ids.has(id) && name && name !== id) {
+          names[id] = name;
+          ids.delete(id);
+        }
+      };
+      (async () => {
+        for (const rule of globalThis.EgovCourtRuleCatalog?.rules || []) add(rule.id, rule.title);
+        if (!ids.size) return;
+        const catalog = await loadCatalog().catch(() => null);
+        for (const entry of catalog?.entries || []) {
+          add(entry.lawId, entry.lawName);
+          if (!ids.size) return;
+        }
+        const stored = await chrome.storage.local.get(['favorites', 'openedLawHistory', 'articleBookmarks']);
+        for (const list of Object.values(stored)) {
+          if (Array.isArray(list)) for (const item of list) add(item?.lawId, item?.lawName);
+        }
+      })().then(() => respond(names), () => respond(names));
+      return true;
+    }
     if (message?.type === 'egov-saved-law-aliases') {
       const ids = new Set(message.ids);
       loadCatalog().then(data => respond(Object.fromEntries((data?.entries || [])

@@ -1385,11 +1385,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const fromIdx = parseInt(e.dataTransfer.getData('text/plain'));
         if (isNaN(fromIdx) || fromIdx < 0 || fromIdx >= favorites.length) return;
 
+        const lawId = favorites[fromIdx].lawId;
+        const move = { folderId: target.dataset.folderId || null };
         if (target.classList.contains('fav-item')) {
           const toIdx = parseInt(target.dataset.idx);
           if (isNaN(toIdx) || fromIdx === toIdx) return;
           const rect         = target.getBoundingClientRect();
           const insertBefore = e.clientY < rect.top + rect.height / 2;
+          move.targetId = favorites[toIdx].lawId;
+          move.before = insertBefore;
           const [moved]      = favorites.splice(fromIdx, 1);
           moved.folderId     = target.dataset.folderId || null;
           const adjustedTo   = toIdx > fromIdx ? toIdx - 1 : toIdx;
@@ -1402,7 +1406,7 @@ document.addEventListener('DOMContentLoaded', () => {
           favorites[fromIdx].folderId = target.dataset.folderId || null;
         }
 
-        persistLocal({ favorites });
+        saveFavoriteChange({ lawId, move });
         renderFavoritesPanel();
         refocusSearchInput();
       }
@@ -1483,7 +1487,7 @@ document.addEventListener('DOMContentLoaded', () => {
     div.querySelector('.fdc-root').addEventListener('click', () => {
       favorites.forEach(f => { if (f.folderId === folderId) f.folderId = null; });
       favFolders = favFolders.filter(f => f.id !== folderId);
-      persistLocal({ favorites, favFolders });
+      saveFavoriteChange({ removeFolder: folderId });
       div.remove();
       renderFavoritesPanel();
       refocusSearchInput();
@@ -1491,7 +1495,7 @@ document.addEventListener('DOMContentLoaded', () => {
     div.querySelector('.fdc-del').addEventListener('click', () => {
       favorites  = favorites.filter(f => f.folderId !== folderId);
       favFolders = favFolders.filter(f => f.id !== folderId);
-      persistLocal({ favorites, favFolders });
+      saveFavoriteChange({ removeFolder: folderId, removeContents: true });
       div.remove();
       renderFavoritesPanel();
       refocusSearchInput();
@@ -1567,7 +1571,8 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast('履歴を削除できませんでした');
       });
     } else {
-      persistLocal({ [historyMode === 'search' ? 'queryHistory' : 'favorites']: hist });
+      if (historyMode === 'search') persistLocal({ queryHistory: hist });
+      else saveFavoriteChange({ lawId: removed.lawId, enabled: false });
     }
 
     if (historyMode === 'favorites') {
@@ -1856,6 +1861,14 @@ document.addEventListener('DOMContentLoaded', () => {
     return favorites.some(f => f.lawId === lawId);
   }
 
+  function saveFavoriteChange(change) {
+    shared.saveUserData({ kind: 'favorite', ...change }).catch(async () => {
+      showToast('お気に入りを保存できませんでした');
+      const stored = await chrome.storage.local.get(['favorites', 'favFolders']);
+      applyLocalChanges({ favorites: { newValue: stored.favorites }, favFolders: { newValue: stored.favFolders } });
+    });
+  }
+
   function toggleFavorite(lawOrFields) {
     const fields = lawOrFields.lawId !== undefined ? lawOrFields : getLawFields(lawOrFields);
     const { lawId, lawName, lawNum, lawType } = fields;
@@ -1866,7 +1879,7 @@ document.addEventListener('DOMContentLoaded', () => {
       FAV_MAX
     );
     showToast(result.isFavorite ? 'お気に入りに追加しました' : 'お気に入りから削除しました');
-    persistLocal({ favorites });
+    saveFavoriteChange({ lawId, enabled: result.isFavorite, record: result.isFavorite ? favorites[0] : null });
   }
 
   // ================================================

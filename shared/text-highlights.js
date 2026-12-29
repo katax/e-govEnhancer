@@ -21,7 +21,7 @@
     { key: 'green', label: '薄い緑' },
   ];
 
-  function create({ root, lawId, onBeforeOpen = null, enabled: initiallyEnabled = true } = {}) {
+  function create({ root, lawId, onBeforeOpen = null, notify = console.warn, enabled: initiallyEnabled = true } = {}) {
     if (!(root instanceof Element) || !lawId || !global.CSS?.highlights || typeof global.Highlight !== 'function') {
       return null;
     }
@@ -211,7 +211,8 @@
         z: selectedText.length > QUOTE_HEAD_LENGTH ? selectedText.slice(-QUOTE_TAIL_LENGTH) : '',
         p: anchorText.slice(Math.max(0, start - CONTEXT_LENGTH), start),
         n: anchorText.slice(end, end + CONTEXT_LENGTH),
-        m: String(memo || '').slice(0, MEMO_MAX_LENGTH),
+        m: String(memo || ''),
+        sources: records.get(id)?.sources,
         t: Date.now(),
       };
       if (!updatePortableFields(record, range)) return null;
@@ -243,7 +244,7 @@
         z: String(record.z || '').slice(-QUOTE_TAIL_LENGTH),
         p: String(record.p || '').slice(-CONTEXT_LENGTH),
         n: String(record.n || '').slice(0, CONTEXT_LENGTH),
-        m: String(record.m || '').slice(0, MEMO_MAX_LENGTH),
+        m: String(record.m || ''),
         t: Number(record.t) || 0,
       };
       const portableStart = Number(record.x);
@@ -257,6 +258,8 @@
       normalized.y = portableEnd;
       normalized.f = 2;
       normalized.w = String(record.w || '').slice(0, 32);
+      if (Array.isArray(record.sources)) normalized.sources = record.sources;
+      if (Array.isArray(record.parts) && record.parts.length >= 2) normalized.parts = record.parts;
       return normalized;
     }
 
@@ -284,7 +287,7 @@
       return record ? JSON.stringify([
         record.c, record.a, record.h, record.k, record.s, record.e, record.l,
         record.q, record.z, record.p, record.n, record.m, record.t,
-        record.u, record.v, record.x, record.y, record.w,
+        record.u, record.v, record.x, record.y, record.w, record.parts, record.sources,
         record.f,
       ]) : '';
     }
@@ -333,30 +336,19 @@
         if (record) dirtySnapshot.set(id, record);
       });
       const deletedSnapshot = new Set(deletedRecordIds);
-      const stored = await global.chrome.storage.local.get([storageKey]).catch(() => ({}));
-      const merged = new Map();
-      (Array.isArray(stored[storageKey]) ? stored[storageKey] : []).forEach((raw) => {
-        const record = normalizeRecord(raw);
-        if (record) merged.set(record.id, record);
-      });
-      deletedSnapshot.forEach((id) => merged.delete(id));
-      dirtySnapshot.forEach((record, id) => merged.set(id, record));
-      const list = Array.from(merged.values())
-        .sort((first, second) => (second.t || 0) - (first.t || 0));
-      let saved = false;
       try {
-        if (list.length) await global.chrome.storage.local.set({ [storageKey]: list });
-        else await global.chrome.storage.local.remove(storageKey);
-        saved = true;
-      } catch (_) {}
-      if (!saved) return;
+        await globalThis.EgovShared.saveUserData({
+          kind: 'highlights', storageKey, changes: [...dirtySnapshot.values()], deleted: [...deletedSnapshot],
+        });
+      } catch (error) {
+        console.warn(error);
+        notify('メモの保存に失敗しました。ページを閉じずに再編集してください。');
+        return;
+      }
       dirtySnapshot.forEach((record, id) => {
         if (records.get(id) === record) dirtyRecordIds.delete(id);
       });
       deletedSnapshot.forEach((id) => deletedRecordIds.delete(id));
-      new Map(list.map((record) => [record.id, record])).forEach((record, id) => {
-        if (!dirtyRecordIds.has(id) && !deletedRecordIds.has(id)) records.set(id, record);
-      });
     }
 
     function persistSoon() {
@@ -378,6 +370,8 @@
     }
 
     function restorePortableRange(record, anchorIndex) {
+      if (record.parts) return globalThis.EgovShared.restoreHighlightUnion(record,
+        part => restorePortableRange(part, anchorIndex), getPortableText);
       if (!record.u || !record.v || !Number.isInteger(record.x) || !Number.isInteger(record.y)) return null;
       const startAnchors = anchorIndex.get(record.u) || [];
       const endAnchors = anchorIndex.get(record.v) || [];
@@ -430,7 +424,7 @@
       return portableRangeMatchesRecord(range, record);
     }
 
-    function getUnrestoredRecords() {
+    function getUnrestoredRecords(displayOnly = false) {
       const restoredIds = new Set();
       const displayIds = new Set(getDisplayRecords().map((record) => record.id));
       Object.values(rangesByColor).forEach((ranges) => {
@@ -439,7 +433,7 @@
           if (id && displayIds.has(id) && rangeMatchesRecord(range, records.get(id))) restoredIds.add(id);
         });
       });
-      return Array.from(records.values()).filter((record) => !restoredIds.has(record.id));
+      return Array.from(records.values()).filter((record) => !restoredIds.has(record.id) && (!displayOnly || displayIds.has(record.id)));
     }
 
     function getDisplayRecords() {
@@ -491,12 +485,12 @@
     }
 
     function deleteUnrestoredHighlights() {
-      const list = getUnrestoredRecords();
+      const list = getUnrestoredRecords(true);
       if (!list.length) {
         clearRestoreNotice();
         return;
       }
-      if (!global.confirm('復元できなかったハイライト/メモを削除してよいですか？')) return;
+      if (!global.confirm('表示対象のうち復元できなかったハイライト/メモを削除しますか？表示上限を超えた分は残ります。')) return;
       list.forEach((record) => {
         records.delete(record.id);
         dirtyRecordIds.delete(record.id);
@@ -510,6 +504,7 @@
       });
       persistSoon();
       clearRestoreNotice();
+      restore().catch(() => {});
     }
 
     function ignoreRestoreNotice() {
@@ -558,6 +553,7 @@
       const message = notice.querySelector('.egov-ext-text-highlight-restore-message');
       if (message) {
         const limitExceededCount = getDisplayLimitExceededCount();
+        notice.querySelector('.egov-ext-text-highlight-restore-delete').hidden = list.length <= limitExceededCount;
         message.textContent = limitExceededCount
           ? `表示できなかったハイライト/メモが${list.length}件あります（うち${limitExceededCount}件は表示上限1,000件を超えています）。`
           : `復元できなかったハイライト/メモが${list.length}件あります。`;
@@ -862,6 +858,7 @@
         return false;
       }
       textarea.value = initial;
+      textarea.dispatchEvent(new Event('input'));
       updateDirtyState();
       editor.classList.remove('is-visible');
       popup.querySelector('[data-highlight-memo]')?.setAttribute('aria-expanded', 'false');
@@ -1066,7 +1063,7 @@
         '<div class="egov-ext-text-highlight-memo-footer"><div class="egov-ext-text-highlight-memo-status" aria-live="polite"></div>' +
         '<div class="egov-ext-text-highlight-memo-hint">色選択・Ctrl+Enterで確定/「メモ」かESCでキャンセル</div></div></div>';
       const memoInput = element.querySelector('.egov-ext-text-highlight-memo-input');
-      memoInput.value = sourceRecord?.m || '';
+      shared.initializeMemoInput(memoInput, sourceRecord?.m || '');
       element.addEventListener('pointerdown', (event) => {
         if (!event.target.closest('textarea')) event.preventDefault();
       });

@@ -1,0 +1,81 @@
+#welcomeVideo {
+  margin: auto;
+  width: min(420px, 93vw);
+  border: 0;
+  border-radius: 18px;
+  color: #142d47;
+  box-shadow: 0 16px 48px #03183045;
+  line-height: 1.5;
+}
+#welcomeVideo::backdrop { background: #071d386e; }
+#welcomeVideo button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+#welcomeVideo button:focus-visible { outline: 2px solid #348de7; outline-offset: -2px; }
+#welcomeVideo .guide-banner {
+  background: linear-gradient(115deg, #0b1935, #104d67);
+  padding: 18px 20px;
+  color: #fff;
+}
+#welcomeVideo .guide-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 32px;
+  height: 32px;
+  justify-content: center;
+  border-radius: 50%;
+  background: #ffffff18;
+  font: 22px Arial;
+}
+#welcomeVideo .guide-close:hover { background: #ffffff35; }
+#welcomeVideo .guide-banner p { font-size: 12px; color: #6af2cf; font-weight: 700; }
+#welcomeVideo h2 { font-size: 21px; margin: 3px 0 14px; }
+#welcomeVideo .guide-play {
+  width: 100%;
+  background: #6af2cf;
+  color: #092941;
+  padding: 11px 15px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+#welcomeVideo .guide-play:hover { background: #95ffe3; }
+#welcomeVideo .guide-play span {
+  border: 6px solid transparent;
+  border-left: 10px solid;
+  border-right: 0;
+}
+#welcomeVideo small {
+  margin-left: auto;
+  font: 600 12px 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+#welcomeVideo .guide-list { padding: 16px 18px 0; }
+#welcomeVideo h3 { font-size: 12px; color: #51677d; margin-bottom: 4px; }
+#welcomeVideo .guide-list button {
+  width: 100%;
+  font-size: 14px;
+  min-height: 47px;
+  text-align: left;
+  border-bottom: 1px solid #e2eaf1;
+}
+#welcomeVideo .guide-list span {
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: #1462b9;
+  background: #eaf4ff;
+  font: bold 12px 'Segoe UI', sans-serif;
+}
+#welcomeVideo .guide-list small { color: #51677d; }
+#welcomeVideo .guide-list button:hover { background: #f1f8ff; color: #1565c0; }
+#welcomeHint { text-align: center; color: #53697f; font-size: 12px; margin: 14px 0 2px; }
+#welcomeVideo .guide-skip { margin: auto; padding: 8px 18px 13px; color: #1565c0; font-size: 13px; }
+#welcomeVideo .guide-skip:hover { text-decoration: underline; }

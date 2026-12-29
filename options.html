@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>e-Gov法令検索 Enhancer - 設定</title>
   <link rel="stylesheet" href="options.css">
+  <link rel="stylesheet" href="shared/welcome-video.css">
+  <script defer src="shared/welcome-video.js"></script>
 </head>
 <body>
   <div class="options-container">
@@ -17,6 +19,16 @@
     </header>
 
     <main>
+      <details class="card video-guides">
+        <summary>使い方を動画で見る（YouTube）</summary>
+        <nav aria-label="使い方動画">
+          <a id="completeVideoLink" href="https://youtu.be/7sQ6ty08R8A" target="_blank" rel="noopener noreferrer">統合版（すべての動画をまとめて見る）</a>
+          <a href="https://youtu.be/ENDZBHqQheM" target="_blank" rel="noopener noreferrer">メイン画面の使い方</a>
+          <a href="https://youtu.be/lXzLpRQEcI8" target="_blank" rel="noopener noreferrer">法令画面の使い方１（法文を見やすくする）</a>
+          <a href="https://youtu.be/a3rjOOIwnpU" target="_blank" rel="noopener noreferrer">法令画面の使い方２（スムーズに法令にアクセスする）</a>
+        </nav>
+      </details>
+
       <section class="card">
         <div class="card-header">
           <span class="card-icon">⚙</span>
@@ -310,11 +322,16 @@
           </label>
 
           <div class="backup-actions">
-            <button type="button" class="action-btn action-btn-primary" id="exportFavoritesBtn">保存</button>
+            <button type="button" class="action-btn action-btn-primary" id="overwriteFavoritesBtn" disabled>上書き保存</button>
+            <button type="button" class="action-btn" id="exportFavoritesBtn">名前を付けて保存</button>
             <button type="button" class="action-btn" id="importFavoritesBtn">読み込み</button>
             <input type="file" id="importFavoritesInput" accept="application/json,.json" hidden>
           </div>
 
+          <div class="backup-target">
+            <span id="targetFavorites" aria-live="polite">前回の保存先なし</span>
+            <button type="button" class="action-btn" id="permitFavoritesBtn" hidden>アクセスを許可</button>
+          </div>
           <div class="backup-status" id="favoritesTransferStatus" aria-live="polite"></div>
           <div class="backup-summary" id="favoritesTransferSummary"></div>
 
@@ -340,16 +357,21 @@
           </label>
 
           <div class="backup-actions">
-            <button type="button" class="action-btn action-btn-primary" id="exportTextHighlightsBtn">保存</button>
+            <button type="button" class="action-btn action-btn-primary" id="overwriteTextHighlightsBtn" disabled>上書き保存</button>
+            <button type="button" class="action-btn" id="exportTextHighlightsBtn">名前を付けて保存</button>
             <button type="button" class="action-btn" id="importTextHighlightsBtn">読み込み</button>
             <input type="file" id="importTextHighlightsInput" accept="application/json,.json" hidden>
           </div>
 
+          <div class="backup-target">
+            <span id="targetTextHighlights" aria-live="polite">前回の保存先なし</span>
+            <button type="button" class="action-btn" id="permitTextHighlightsBtn" hidden>アクセスを許可</button>
+          </div>
           <div class="backup-status" id="textHighlightsTransferStatus" aria-live="polite"></div>
           <div class="backup-summary" id="textHighlightsTransferSummary"></div>
 
           <div class="info-box">
-            <p>マージでは現在のメモとハイライトを残して追加します。同じIDは更新日時の新しい内容を採用し、同時刻なら現在の内容を残します。置き換えでは、ファイルにない現在のデータは削除されます。</p>
+            <p>マージでは現在のメモとハイライトを残して追加します。統合済みのメモは同じ版を再度取り込まず、統合元が更新された場合や移動先で重なる場合は確認します。その他の同じIDは更新日時の新しい内容を採用し、同時刻なら現在の内容を残します。別IDで範囲が完全に一致するときは現在の色を残し、異なるメモを空行で区切って追記します。結合後に2,000文字を超えても全文を保存します。手動で追記するには、本文を2,000文字未満に短くしてください。部分的に重なる場合は、両方のメモを確認し、残す側または範囲と本文のマージを選択できます。置き換えでは、ファイルにない現在のデータは削除されます。</p>
           </div>
         </div>
       </section>
@@ -411,6 +433,23 @@
       </section>
     </main>
   </div>
+  <dialog id="memo-conflict" aria-labelledby="conflict-heading">
+    <form method="dialog">
+      <h2 id="conflict-heading">ハイライトの範囲が重なっています</h2>
+      <p data-progress></p>
+      <div class="memo-comparison">
+        <section><h3>現在のメモ</h3><div data-current></div></section>
+        <section><h3>取り込みデータのメモ</h3><div data-incoming></div></section>
+      </div>
+      <p data-explanation></p>
+      <div class="memo-decisions">
+        <button value="cancel">取り込みを中止</button>
+        <button value="current" autofocus>現在のメモを残す</button>
+        <button value="incoming">取り込みデータを残す</button>
+        <button value="union">範囲とメモをマージ</button>
+      </div>
+    </form>
+  </dialog>
   <script src="shared/egov-shared.js"></script>
   <script src="shared/egov-app.js"></script>
   <script src="shared/transfer-data.js"></script>

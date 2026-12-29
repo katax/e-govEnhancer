@@ -619,7 +619,8 @@
         : '',
       p: anchorText.slice(Math.max(0, start - TEXT_HIGHLIGHT_CONTEXT_LENGTH), start),
       n: anchorText.slice(end, end + TEXT_HIGHLIGHT_CONTEXT_LENGTH),
-      m: String(memo || '').slice(0, TEXT_HIGHLIGHT_MEMO_MAX_LENGTH),
+      m: String(memo || ''),
+      sources: textHighlightRecords.get(id)?.sources,
       t: Date.now(),
     };
     if (!updateTextHighlightPortableFields(record, range)) return null;
@@ -650,7 +651,7 @@
       z: String(record.z || '').slice(-TEXT_HIGHLIGHT_QUOTE_TAIL_LENGTH),
       p: String(record.p || '').slice(-TEXT_HIGHLIGHT_CONTEXT_LENGTH),
       n: String(record.n || '').slice(0, TEXT_HIGHLIGHT_CONTEXT_LENGTH),
-      m: String(record.m || '').slice(0, TEXT_HIGHLIGHT_MEMO_MAX_LENGTH),
+      m: String(record.m || ''),
       t: Number(record.t) || 0,
     };
     const portableStart = Number(record.x);
@@ -664,6 +665,8 @@
     normalized.y = portableEnd;
     normalized.f = 2;
     normalized.w = String(record.w || '').slice(0, 32);
+    if (Array.isArray(record.sources)) normalized.sources = record.sources;
+    if (Array.isArray(record.parts) && record.parts.length >= 2) normalized.parts = record.parts;
     return normalized;
   }
 
@@ -694,7 +697,7 @@
     return record ? JSON.stringify([
       record.c, record.a, record.h, record.k, record.s, record.e, record.l,
       record.q, record.z, record.p, record.n, record.m, record.t,
-      record.u, record.v, record.x, record.y, record.w,
+      record.u, record.v, record.x, record.y, record.w, record.parts, record.sources,
       record.f,
     ]) : '';
   }
@@ -750,32 +753,19 @@
       if (record) dirtySnapshot.set(id, record);
     });
     const deletedSnapshot = new Set(textHighlightDeletedRecordIds);
-    const stored = await chrome.storage.local.get([storageKey]).catch(() => ({}));
-    const merged = new Map();
-    (Array.isArray(stored[storageKey]) ? stored[storageKey] : []).forEach((rawRecord) => {
-      const record = normalizeTextHighlightRecord(rawRecord);
-      if (record) merged.set(record.id, record);
-    });
-    deletedSnapshot.forEach((id) => merged.delete(id));
-    dirtySnapshot.forEach((record, id) => merged.set(id, record));
-    const records = Array.from(merged.values())
-      .sort((first, second) => (second.t || 0) - (first.t || 0));
-    let saved = false;
     try {
-      if (records.length) await chrome.storage.local.set({ [storageKey]: records });
-      else await chrome.storage.local.remove(storageKey);
-      saved = true;
-    } catch (_) {}
-    if (!saved) return;
+      await globalThis.EgovShared.saveUserData({
+        kind: 'highlights', storageKey, changes: [...dirtySnapshot.values()], deleted: [...deletedSnapshot],
+      });
+    } catch (error) {
+      console.warn(error);
+      showPageIndicator('メモの保存に失敗しました。ページを閉じずに再編集してください。');
+      return;
+    }
     dirtySnapshot.forEach((record, id) => {
       if (textHighlightRecords.get(id) === record) textHighlightDirtyRecordIds.delete(id);
     });
     deletedSnapshot.forEach((id) => textHighlightDeletedRecordIds.delete(id));
-    new Map(records.map((record) => [record.id, record])).forEach((record, id) => {
-      if (!textHighlightDirtyRecordIds.has(id) && !textHighlightDeletedRecordIds.has(id)) {
-        textHighlightRecords.set(id, record);
-      }
-    });
   }
 
   function persistTextHighlightRecordsSoon() {
@@ -839,6 +829,8 @@
   }
 
   function restoreTextHighlightPortableRange(record, anchorIndex) {
+    if (record.parts) return globalThis.EgovShared.restoreHighlightUnion(record,
+      part => restoreTextHighlightPortableRange(part, anchorIndex), getTextHighlightPortableText);
     if (!record.u || !record.v || !Number.isInteger(record.x) || !Number.isInteger(record.y)) return null;
     const startAnchors = anchorIndex.get(record.u) || [];
     const endAnchors = anchorIndex.get(record.v) || [];
@@ -881,7 +873,7 @@
     return textHighlightPortableRangeMatchesRecord(range, record);
   }
 
-  function getUnrestoredTextHighlightRecords() {
+  function getUnrestoredTextHighlightRecords(displayOnly = false) {
     const restoredIds = new Set();
     const displayIds = new Set(getTextHighlightDisplayRecords().map((record) => record.id));
     Object.values(textHighlightRanges).forEach((ranges) => {
@@ -892,7 +884,7 @@
         }
       });
     });
-    return Array.from(textHighlightRecords.values()).filter((record) => !restoredIds.has(record.id));
+    return Array.from(textHighlightRecords.values()).filter((record) => !restoredIds.has(record.id) && (!displayOnly || displayIds.has(record.id)));
   }
 
   function getTextHighlightDisplayRecords() {
@@ -945,12 +937,12 @@
   }
 
   function deleteUnrestoredTextHighlights() {
-    const records = getUnrestoredTextHighlightRecords();
+    const records = getUnrestoredTextHighlightRecords(true);
     if (!records.length) {
       clearTextHighlightRestoreNotice();
       return;
     }
-    if (!window.confirm('復元できなかったハイライト/メモを削除してよいですか？')) return;
+    if (!window.confirm('表示対象のうち復元できなかったハイライト/メモを削除しますか？表示上限を超えた分は残ります。')) return;
     records.forEach((record) => {
       textHighlightRecords.delete(record.id);
       textHighlightDirtyRecordIds.delete(record.id);
@@ -964,6 +956,7 @@
     });
     persistTextHighlightRecordsSoon();
     clearTextHighlightRestoreNotice();
+    restoreTextHighlights().catch(() => {});
   }
 
   function ignoreTextHighlightRestoreNotice() {
@@ -1013,6 +1006,7 @@
     const message = notice.querySelector('.egov-ext-text-highlight-restore-message');
     if (message) {
       const limitExceededCount = getTextHighlightDisplayLimitExceededCount();
+      notice.querySelector('.egov-ext-text-highlight-restore-delete').hidden = records.length <= limitExceededCount;
       message.textContent = limitExceededCount
         ? `表示できなかったハイライト/メモが${records.length}件あります（うち${limitExceededCount}件は表示上限1,000件を超えています）。`
         : `復元できなかったハイライト/メモが${records.length}件あります。`;
@@ -1504,6 +1498,7 @@
       return false;
     }
     textarea.value = initialValue;
+    textarea.dispatchEvent(new Event('input'));
     updateTextHighlightMemoDirtyState();
     editor.classList.remove('is-visible');
     textHighlightPopup.querySelector('[data-highlight-memo]')?.setAttribute('aria-expanded', 'false');
@@ -1547,7 +1542,7 @@
       '<div class="egov-ext-text-highlight-memo-hint">色選択・Ctrl+Enterで確定/「メモ」かESCでキャンセル</div></div></div>';
 
     const memoInput = popup.querySelector('.egov-ext-text-highlight-memo-input');
-    if (memoInput) memoInput.value = sourceRecord?.m || '';
+    shared.initializeMemoInput(memoInput, sourceRecord?.m || '');
 
     popup.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('textarea')) event.preventDefault();
@@ -2398,15 +2393,14 @@
     const isFavorite = idx !== -1;
     if (shouldFavorite === isFavorite) return isFavorite;
 
-    if (shouldFavorite) {
-      favorites.unshift(law);
-      if (favorites.length > FAVORITES_MAX) favorites.length = FAVORITES_MAX;
-    } else {
-      favorites.splice(idx, 1);
+    try {
+      favoritesStore.replace(await shared.saveUserData({
+        kind: 'favorite', lawId: law.lawId, record: law, enabled: shouldFavorite,
+      }));
+    } catch {
+      showPageIndicator('お気に入りを保存できませんでした');
+      return isFavorite;
     }
-
-    favoritesStore.replace(favorites);
-    await saveFavoritesCache();
     if (shouldFavorite) {
       setupFavoriteScrollPersistence();
       updateFavoriteScrollPosition(getCurrentScrollTop());
@@ -3327,27 +3321,14 @@
     let selectionMode = 'none';
     let visibleIndexes = rows.map((_row, index) => index);
 
+    const renderSelection = app.createListSelection(rowElements, status);
     function updateRows({ scroll = false } = {}) {
-      visibleIndexes = [];
-      rowElements.forEach((rowEl, index) => {
-        const visible = !prefix || shortcutCodes[index].startsWith(prefix);
-        rowEl.hidden = !visible;
-        if (visible) visibleIndexes.push(index);
-      });
+      visibleIndexes = renderSelection.filter(prefix, shortcutCodes);
       if (selectedVisibleIndex >= visibleIndexes.length) {
         selectedVisibleIndex = -1;
         selectionMode = 'none';
       }
-      rowElements.forEach((rowEl) => rowEl.classList.remove('is-selected', 'is-pointer-selected'));
-      const selectedIndex = visibleIndexes[selectedVisibleIndex];
-      const selected = Number.isInteger(selectedIndex) ? rowElements[selectedIndex] : null;
-      if (selectionMode === 'keyboard') selected?.classList.add('is-selected');
-      if (selectionMode === 'pointer') selected?.classList.add('is-pointer-selected');
-      if (selectionMode === 'keyboard') selected?.setAttribute('aria-selected', 'true');
-      rowElements.filter((rowEl) => rowEl !== selected).forEach((rowEl) => rowEl.removeAttribute('aria-selected'));
-      if (selectionMode !== 'keyboard') selected?.removeAttribute('aria-selected');
-      status.hidden = !prefix;
-      status.textContent = prefix ? `入力: ${prefix.toUpperCase()}（${visibleIndexes.length}件）` : '';
+      const selected = renderSelection.select(visibleIndexes[selectedVisibleIndex], selectionMode);
       if (scroll) {
         const scrollTarget = selected || rowElements[visibleIndexes[0]];
         scrollTarget?.scrollIntoView({ block: 'nearest' });
@@ -3401,7 +3382,7 @@
     list.addEventListener('pointermove', (event) => {
       const rowEl = event.target.closest('.egov-ext-bookmark-row');
       const rowIndex = rowEl ? Number(rowEl.dataset.index) : -1;
-      const visibleIndex = visibleIndexes.indexOf(rowIndex);
+      const visibleIndex = renderSelection.indexOf(rowIndex);
       if (visibleIndex < 0) {
         if (selectionMode === 'pointer') {
           selectedVisibleIndex = -1;
@@ -3660,27 +3641,14 @@
       });
     }
 
+    const renderSelection = app.createListSelection(rowElements, status);
     function updateRows({ scroll = false } = {}) {
-      visibleIndexes = [];
-      rowElements.forEach((rowEl, index) => {
-        const visible = !prefix || shortcutCodes[index].startsWith(prefix);
-        rowEl.hidden = !visible;
-        if (visible) visibleIndexes.push(index);
-      });
+      visibleIndexes = renderSelection.filter(prefix, shortcutCodes);
       if (selectedVisibleIndex >= visibleIndexes.length) {
         selectedVisibleIndex = -1;
         selectionMode = 'none';
       }
-      rowElements.forEach((rowEl) => rowEl.classList.remove('is-selected', 'is-pointer-selected'));
-      const selectedIndex = visibleIndexes[selectedVisibleIndex];
-      const selected = Number.isInteger(selectedIndex) ? rowElements[selectedIndex] : null;
-      if (selectionMode === 'keyboard') selected?.classList.add('is-selected');
-      if (selectionMode === 'pointer') selected?.classList.add('is-pointer-selected');
-      if (selectionMode === 'keyboard') selected?.setAttribute('aria-selected', 'true');
-      rowElements.filter((rowEl) => rowEl !== selected).forEach((rowEl) => rowEl.removeAttribute('aria-selected'));
-      if (selectionMode !== 'keyboard') selected?.removeAttribute('aria-selected');
-      status.hidden = !prefix;
-      status.textContent = prefix ? `入力: ${prefix.toUpperCase()}（${visibleIndexes.length}件）` : '';
+      const selected = renderSelection.select(visibleIndexes[selectedVisibleIndex], selectionMode);
       if (scroll) (selected || rowElements[visibleIndexes[0]])?.scrollIntoView({ block: 'nearest' });
       if (selected) {
         const selectedRowIndex = visibleIndexes[selectedVisibleIndex];
@@ -3721,7 +3689,7 @@
     list.addEventListener('pointermove', (event) => {
       const rowEl = event.target.closest('.egov-ext-bookmark-row');
       const rowIndex = rowEl ? Number(rowEl.dataset.index) : -1;
-      const visibleIndex = visibleIndexes.indexOf(rowIndex);
+      const visibleIndex = renderSelection.indexOf(rowIndex);
       if (visibleIndex < 0) {
         if (selectionMode === 'pointer') {
           selectedVisibleIndex = -1;
@@ -6251,9 +6219,6 @@
     return favoritesStore.get();
   }
 
-  async function saveFavoritesCache() {
-    await favoritesStore.save();
-  }
 
   function scrollPage(ratio) {
     const container = getScrollContainer();
@@ -6394,16 +6359,14 @@
           (!location || (favorites[idx].lastArticleKey === location.articleKey &&
             favorites[idx].lastArticleOffset === normalizedOffset))) return;
 
-      favorites[idx] = {
-        ...favorites[idx],
+      const position = {
         lastScrollTop: normalizedTop,
         ...(location ? {
           lastArticleKey: location.articleKey,
           lastArticleOffset: normalizedOffset,
         } : {}),
       };
-      favoritesStore.replace(favorites);
-      await saveFavoritesCache();
+      await shared.saveUserData({ kind: 'favorite', lawId, position });
     } catch (_) {}
   }
 
@@ -7444,12 +7407,14 @@
     function isFav(lawId) { return favorites.some(f => f.lawId === lawId); }
 
     function toggleFav(law) {
-      toggleFavoriteRecord(
+      const result = toggleFavoriteRecord(
         favorites,
         { lawId: law.lawId, lawName: law.lawName, lawNum: law.lawNum, lawType: law.lawType, folderId: null },
         FAVORITES_MAX
       );
-      persistLocal({ favorites: [...favorites] }, { errorLabel: 'お気に入りの保存' });
+      shared.saveUserData({
+        kind: 'favorite', lawId: law.lawId, enabled: result.isFavorite, record: result.isFavorite ? favorites[0] : null,
+      }).catch(() => showPageIndicator('お気に入りを保存できませんでした'));
     }
 
     function setFocus(idx) {

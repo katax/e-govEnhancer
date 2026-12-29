@@ -70,6 +70,30 @@ body {
   overflow: hidden;
 }
 
+.video-guides summary,
+.video-guides a {
+  padding: 12px 20px;
+  color: #1565c0;
+  font-size: 14px;
+  cursor: pointer;
+  outline-offset: -3px;
+}
+
+.video-guides summary {
+  font-weight: 700;
+}
+
+.video-guides a {
+  display: block;
+  border-top: 1px solid #e4ecf5;
+  text-underline-offset: 3px;
+}
+
+.video-guides summary:hover,
+.video-guides a:hover {
+  background: #f5f9ff;
+}
+
 .card-header {
   display: flex;
   align-items: center;
@@ -471,3 +495,33 @@ a:hover {
   }
 }
 .import-mode-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+
+#memo-conflict {
+  width: min(860px, 90vw);
+  max-height: 90vh;
+  border: none;
+  border-radius: 14px;
+  padding: 24px;
+  color: #20334b;
+  box-shadow: 0 16px 60px #10274738;
+}
+#memo-conflict::backdrop { background: #10274770; }
+#memo-conflict h2 { margin: 0; font-size: 19px; }
+#memo-conflict p { line-height: 1.65; }
+.memo-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 16px; }
+.memo-comparison section { background: #f3f6fa; border-radius: 10px; padding: 16px; overflow-wrap: anywhere; }
+.memo-comparison h3 { font-size: 15px; margin: 0 0 12px; }
+.memo-comparison section > div { max-height: 42vh; overflow: auto; }
+.memo-comparison article + article { border-top: 1px solid #ccd6e2; padding-top: 12px; }
+.memo-comparison blockquote { margin: 8px 0; padding: 8px; border-left: 4px solid #7190ae; background: white; }
+.memo-comparison p { white-space: pre-wrap; font-size: 14px; }
+.memo-decisions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.memo-decisions button { border: 1px solid #b3c4d5; background: white; color: #174673; border-radius: 7px; padding: 10px; cursor: pointer; }
+.memo-decisions button:first-child { margin-right: auto; }
+.memo-decisions button[value="union"] { background: #185a93; color: white; }
+.memo-decisions button:disabled { opacity: .45; cursor: default; }
+.memo-decisions button:hover:enabled { filter: brightness(.93); }
+
+.backup-target { margin-top: 10px; color: #526782; font-size: 13px; overflow-wrap: anywhere; }
+.backup-target button { margin-left: 8px; padding: 5px 10px; font-size: 13px; }
+.backup-target button[hidden] { display: none; }
