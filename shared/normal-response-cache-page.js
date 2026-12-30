@@ -30,7 +30,16 @@
           performance.measure(label, { start: startedAt, end: performance.now() });
         } catch (_) {}
       };
-      const timer = setTimeout(() => done(null, 'timeout'), 1500);
+      const timeoutMs = 1500;
+      let timer = setTimeout(() => {
+        // A long page render can block both the timeout and the cache reply.
+        // Give the queued reply one more window only when the timer itself ran late.
+        if (performance.now() - startedAt > timeoutMs + 100) {
+          timer = setTimeout(() => done(null, 'timeout'), timeoutMs);
+          return;
+        }
+        done(null, 'timeout');
+      }, timeoutMs);
       pending.set(id, done);
       window.postMessage({ channel, direction: 'request', id, action: 'get', request, build }, location.origin);
     });

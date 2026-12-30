@@ -9,7 +9,7 @@ const law='417AC0000000086',other='129AC0000000089';
 const prefix='textHighlights:v1:';
 const favorite=(lawId,folderId=null)=>({lawId,lawName:lawId,lawNum:'',lawType:'',folderId});
 const favorites=(rows,folders=[])=>({type:'egov-extension-favorites',version:1,favorites:rows,favFolders:folders,folderCollapsed:{}});
-const note=(id,t,m=id)=>({id,t,m,c:'yellow',a:'a',h:'',k:'',s:0,e:1,l:1,q:'字',z:'',p:'',n:'',u:'1.1',v:'1.1',x:0,y:1,f:2});
+const note=(id,t,m=id,position='1.1')=>({id,t,m,c:'yellow',a:'a',h:'',k:'',s:0,e:1,l:1,q:'字',z:'',p:'',n:'',u:position,v:position,x:0,y:1,f:2});
 const notes=laws=>({type:'egov-extension-text-highlights',version:1,laws});
 
 async function open(t,initial={}) {
@@ -24,7 +24,12 @@ async function open(t,initial={}) {
     if(!localStorage.getItem('initialized')){localStorage.setItem('settings',JSON.stringify(initial));localStorage.setItem('initialized','yes');}
     window.failWrites=false;window.writeCount=0;
     window.chrome={storage:{onChanged:{addListener(){}},local:{
-      get:async()=>JSON.parse(localStorage.getItem('settings')),
+      get:async keys=>{
+        const data=JSON.parse(localStorage.getItem('settings'));
+        if(keys==='welcomeVideoShown') return {welcomeVideoShown:true};
+        if(keys && typeof keys==='object' && !Array.isArray(keys)) return {...keys,...data};
+        return data;
+      },
       set:async items=>{if(failWrites)throw new Error('test write failure');writeCount++;localStorage.setItem('settings',JSON.stringify({...JSON.parse(localStorage.getItem('settings')),...items}));},
       remove:async keys=>{if(failWrites)throw new Error('test write failure');writeCount++;const value=JSON.parse(localStorage.getItem('settings'));for(const key of keys)value[key]&&delete value[key];localStorage.setItem('settings',JSON.stringify(value));},
     }},runtime:{getURL:file=>location.origin+'/'+file,sendMessage:async()=>({})},tabs:{query:async()=>[],create:async()=>{},reload(){}},commands:{getAll:async()=>[]}};
@@ -34,6 +39,15 @@ async function open(t,initial={}) {
   let cancel=false,mergeChoices=[];
   page.on('dialog',async dialog=>{dialogs.push(dialog.message());if(dialog.message().startsWith('登録済みの法令 ')){if(mergeChoices.shift())await dialog.accept();else await dialog.dismiss();}else if(cancel){cancel=false;await dialog.dismiss();}else await dialog.accept();});
   await page.goto('https://extension.test/options.html');
+  // Exercise the same message listener and serialized writes as the extension.
+  await page.evaluate(() => {
+    let receive;
+    chrome.runtime.onMessage = { addListener(fn) { receive = fn; } };
+    chrome.runtime.sendMessage = message => new Promise(resolve => {
+      if (receive(message, {}, resolve) !== true) resolve({});
+    });
+  });
+  await page.addScriptTag({ path: path.join(root, 'shared/user-data-background.js') });
   return {page,dialogs,cancelNext:()=>{cancel=true;},chooseMerge:(...choices)=>{mergeChoices=choices;}};
 }
 const stored=page=>page.evaluate(()=>JSON.parse(localStorage.getItem('settings')));
@@ -89,8 +103,8 @@ test('favorites without duplicates needs only the import confirmation',async t=>
 });
 
 test('memo merge keeps untouched laws, updates newer IDs, and replacement removes missing laws',async t=>{
-  const {page}=await open(t,{favorites:[favorite('keep')],[prefix+law]:[note('same',10,'local'),note('local-only',1)],[prefix+other]:[note('other-law',1)]});
-  const incoming=notes({[law]:[note('same',20,'newer'),note('added',2)]});
+  const {page}=await open(t,{favorites:[favorite('keep')],[prefix+law]:[note('same',10,'local'),note('local-only',1,'local-only','3.1')],[prefix+other]:[note('other-law',1)]});
+  const incoming=notes({[law]:[note('same',20,'newer'),note('added',2,'added','2.1')]});
   await upload(page,'importTextHighlightsInput',incoming);await status(page,'textHighlightsTransferStatus','マージしました');
   let result=await stored(page);
   assert.equal(result[prefix+law].length,3);assert.equal(result[prefix+law].find(row=>row.id==='same').m,'newer');

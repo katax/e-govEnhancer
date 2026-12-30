@@ -220,6 +220,7 @@ test('manual button bypasses cache for one reload and shows actual body download
   await s.page.waitForFunction(() => document.querySelector('#egov-normal-cache-status').textContent.includes('法令ファイル取得日時：20'));
   assert.equal(await label.innerText(), firstDate);
   assert.equal(s.counts.data, 1);
+  await s.page.locator('.egov-footer-menu-toggle').click();
   await Promise.all([s.page.waitForNavigation(),s.page.getByRole('button',{name:'法令ファイルの再取得',exact:true}).click()]);
   assert.equal((await s.page.evaluate(options => requestLaw(options), options)).status,200);
   assert.equal(s.counts.data, 2);
@@ -275,6 +276,37 @@ test('JSON response type, XHR reuse and abort retain usable behavior', async t =
   assert.deepEqual(s.errors, []);
 });
 
+test('a cache reply queued behind a long render still wins, but the grace period is bounded', async t => {
+  const { page, counts } = await open(t, { bridge: false });
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 5000));
+  await page.evaluate(() => {
+    window.lookup = new Promise(resolve => {
+      window.addEventListener('message', function onRequest({data}) {
+        if (data?.action !== 'get' || data.direction !== 'request') return;
+        window.removeEventListener('message', onRequest);
+        resolve(data);
+      });
+    });
+    window.result = requestLaw();
+  });
+  // Jump past the lookup deadline as if the event loop was busy rendering a long law.
+  await page.clock.fastForward(3000);
+  await page.evaluate(async () => {
+    const { channel, id } = await lookup;
+    window.postMessage({ channel, direction:'response', id,
+      value:{ text:'cached', contentType:'text/plain' } }, location.origin);
+  });
+  assert.equal((await page.evaluate(() => result)).value, 'cached');
+  assert.equal(counts.data, 0);
+
+  await page.evaluate(() => { window.result = requestLaw(); });
+  await page.clock.fastForward(3000);
+  await page.clock.fastForward(3000);
+  assert.equal((await page.evaluate(() => result)).status, 200);
+  assert.equal(counts.data, 1);
+});
+
 test('missing bridge times out to native XHR; cancellation does not later send', async t => {
   const s = await open(t, {bridge:false});
   assert.equal((await s.page.evaluate(() => requestLaw())).status, 200);
@@ -321,7 +353,7 @@ test('options persist capacity, reject invalid input and report storage failure'
   await page.addInitScript(() => {
     window.chrome = {
       storage: { onChanged:{addListener(){}}, local: {
-        get: async () => JSON.parse(localStorage.getItem('settings') || '{}'),
+        get: async keys => keys === 'welcomeVideoShown' ? { welcomeVideoShown: true } : JSON.parse(localStorage.getItem('settings') || '{}'),
         set: async values => {
           if (window.failWrites) throw new Error('Storage unavailable');
           localStorage.setItem('settings', JSON.stringify({...JSON.parse(localStorage.getItem('settings') || '{}'), ...values}));
@@ -373,6 +405,8 @@ async function mountFooterGuide(page) {
   const keyEnd = source.indexOf("  document.addEventListener('wheel'",keyStart);
   const headerHostCode=source.slice(source.indexOf('  function ensureHeaderControlHost()'),source.indexOf('  function ensureFavoriteHeaderBadge()'));
   const stateCode=source.slice(source.indexOf('  function setHeaderToggleButtonState('),source.indexOf('  function isLawRefScrollMode()'));
+  const menuCode = source.slice(source.indexOf('  const FOOTER_TOGGLE_MENU_ITEMS ='),
+    source.indexOf('  function setTextHighlightFeatureEnabled('));
   const buttonsCode=source.slice(source.indexOf('  function ensureHeaderToggleButtons()'),source.indexOf('  function getLightweightViewerUrl('));
   const manualCode=source.slice(source.indexOf('  function openManualPageFromGuide()'),source.indexOf('  // ==================',source.indexOf('  function openManualPageFromGuide()')));
   await page.evaluate(() => {
@@ -385,6 +419,8 @@ async function mountFooterGuide(page) {
   await page.addScriptTag({content:`(() => {
     const app = window.EgovApp;
     let extensionEnabled=true, guideTooltipPinned=false, activeDialog=null, keyboardBookmarkTargetId='';
+    const parenthesesMuteMode='off', isLawRefScrollMode=()=>true;
+    const getCurrentLawIdFromUrl=()=>'', closeDialog=()=>{};
     const injectHighlightStyles=()=>{}, isInputActive=()=>false;
     window.chrome={runtime:{sendMessage:async message=>{
       if(message.type==='egov-open-manual-page') window.manualOpens=(window.manualOpens||0)+1;
@@ -398,12 +434,14 @@ async function mountFooterGuide(page) {
     const openLightweightViewerFromPage=()=>{window.liteOpens=(window.liteOpens||0)+1;};
     ${headerHostCode}
     ${stateCode}
+    ${menuCode}
     ${buttonsCode}
     ${guideCode}
     ${source.slice(keyStart,keyEnd)}
     ensureHeaderToggleButtons();ensureShortcutGuide();
     window.recheckFooterButtons=()=>{ensureLightweightViewerButton();ensureShortcutGuide();};
   })();`});
+  assert.equal(await page.evaluate(() => typeof window.recheckFooterButtons), 'function', 'footer script must initialize');
 }
 
 test('header toggles shortcuts; footer launches download, Lite and help independently', async t => {
@@ -417,7 +455,12 @@ test('header toggles shortcuts; footer launches download, Lite and help independ
   assert.equal(await s.page.evaluate(()=>definitionToggles),1);
   await s.page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'d',code:'KeyD',altKey:true,repeat:true,bubbles:true,cancelable:true})));
   assert.equal(await s.page.evaluate(()=>definitionToggles),1);
-  const help=footer.getByRole('button',{name:'ヘルプ',exact:true});
+  const menu=footer.locator('.egov-footer-menu-toggle');
+  const help=footer.getByRole('button',{name:'ショートカットキーの確認',exact:true});
+  const openHelp = async () => {
+    await menu.click();
+    await help.click();
+  };
   const toggle=s.page.locator('#egov-ext-header-controls #egov-ext-shortcuts-toggle');
   const panel=s.page.getByRole('dialog',{name:'キーボードショートカット',exact:true});
   assert.equal(await footer.locator('#egov-ext-guide').count(),1);
@@ -427,34 +470,39 @@ test('header toggles shortcuts; footer launches download, Lite and help independ
   assert.notEqual(await footer.evaluate(node=>getComputedStyle(node).position),'fixed');
   assert.equal(await footer.locator('#egov-ext-shortcuts-toggle').count(),0);
   assert.equal(await s.page.locator('#egov-ext-header-controls #egov-ext-lightweight-viewer-button').count(),0);
-  const expectedOrder=['法令ファイルの再取得','Lite','マニュアル','オプション','ヘルプ'];
+  await menu.click();
+  const expectedOrder=['法令ファイルの再取得','Liteモードで開きなおす','マニュアルを開く','オプション','ショートカットキーの確認'];
   const buttons=footer.locator('#egov-normal-cache-actions > button, .egov-normal-cache-help-actions > button, #egov-ext-guide > button');
   assert.deepEqual(await buttons.allTextContents(),expectedOrder);
   await s.page.evaluate(()=>{recheckFooterButtons();recheckFooterButtons();});
   assert.deepEqual(await buttons.allTextContents(),expectedOrder);
-  await footer.getByRole('button',{name:'マニュアル',exact:true}).click();
+  await footer.locator('#egov-ext-footer-manual-button').click();
   assert.equal(await s.page.evaluate(()=>manualOpens),1);
-  await footer.getByRole('button',{name:'オプション',exact:true}).click();
+  await menu.click();
+  await footer.locator('#egov-ext-footer-options-button').click();
   assert.equal(await s.page.evaluate(()=>optionsOpens),1);
   assert.equal(await panel.isVisible(),false);
-  await footer.getByRole('button',{name:'Liteモードで開く',exact:true}).click();
+  await menu.click();
+  await footer.locator('#egov-ext-lightweight-viewer-button').click();
   assert.equal(await s.page.evaluate(()=>liteOpens),1);
   assert.equal(await toggle.innerText(),'ショートカット');
   assert.equal(await toggle.getAttribute('title'),'ショートカットを無効化（ALT+P）');
-  assert.equal(await footer.locator('#egov-ext-lightweight-viewer-button').getAttribute('title'),'Liteモードで開く（ALT+L）');
+  assert.equal(await footer.locator('#egov-ext-lightweight-viewer-button').getAttribute('title'),'Liteモードで開きなおす（ALT+L）');
   assert.equal(await footer.locator('#egov-ext-footer-options-button').getAttribute('title'),'オプション（ALT+O）');
-  assert.equal(await help.getAttribute('title'),'ヘルプ（?）');
   const dateBox=await footer.locator('.egov-normal-cache-date').boundingBox();
-  const actionBox=await footer.locator('#egov-normal-cache-actions').boundingBox();
-  assert.ok(dateBox.x<20 && dateBox.x+dateBox.width<actionBox.x);
+  assert.equal(await footer.locator('.egov-ext-guide-btn').getAttribute('title'),'ショートカットキーの確認（?）');
+  const actionBox=await menu.boundingBox();
+  assert.ok(actionBox.x<20 && actionBox.x+actionBox.width<=dateBox.x);
   const nativeBox=await s.page.locator('#native-print').boundingBox();
-  assert.ok(actionBox.x+actionBox.width<=nativeBox.x);
+  assert.ok(dateBox.x+dateBox.width<=nativeBox.x);
+  await menu.click();
   await help.hover();
   assert.equal(await panel.isVisible(),false);
   await help.click();
   assert.equal(await panel.isVisible(),true);
+  assert.equal(await menu.getAttribute('aria-expanded'),'false');
   assert.equal(await toggle.getAttribute('aria-pressed'),'true');
-  await help.click();
+  await panel.getByRole('button',{name:'閉じる',exact:true}).click();
   assert.equal(await panel.isVisible(),false);
   await toggle.click();
   assert.equal(await toggle.innerText(),'ショートカット');
@@ -466,19 +514,18 @@ test('header toggles shortcuts; footer launches download, Lite and help independ
     return ['backgroundColor', 'borderTopColor', 'color'].every(property => toggle[property] === other[property]);
   });
   assert.equal(await panel.isVisible(),false);
-  await help.click();
+  await openHelp();
   assert.equal(await panel.isVisible(),true);
-  await help.focus();
-  await s.page.keyboard.press('Tab');
+  // Opening the dialog focuses its close button, even when the menu collapses.
   assert.equal(await panel.getByRole('button',{name:'マニュアル',exact:true}).count(),0);
   assert.equal(await panel.getByRole('button',{name:'閉じる',exact:true}).evaluate(node => node===document.activeElement),true);
   await s.page.keyboard.press('Enter');
   assert.equal(await panel.isVisible(),false);
   assert.equal(await s.page.evaluate(() => manualOpens),1);
-  await help.click();
+  await openHelp();
   await s.page.keyboard.press('Escape');
   assert.equal(await panel.isVisible(),false);
-  assert.equal(await help.evaluate(node => node === document.activeElement),true);
+  assert.equal(await menu.evaluate(node => node === document.activeElement),true);
   await s.page.keyboard.press('Alt+p');
   assert.equal(await toggle.innerText(),'ショートカット');
   assert.equal(await toggle.getAttribute('aria-pressed'),'true');
@@ -490,7 +537,7 @@ test('header toggles shortcuts; footer launches download, Lite and help independ
   assert.equal(await panel.isVisible(),true);
   await panel.getByRole('button',{name:'閉じる',exact:true}).click();
   assert.equal(await panel.isVisible(),false);
-  await help.click();
+  await openHelp();
   await s.page.locator('#provisionview').dispatchEvent('pointerdown');
   assert.equal(await panel.isVisible(),false);
   await s.page.keyboard.press('Alt+p');
@@ -498,7 +545,7 @@ test('header toggles shortcuts; footer launches download, Lite and help independ
   await s.page.keyboard.press('d');
   assert.equal(await s.page.evaluate(() => scrollCalls),1);
   assert.deepEqual(s.errors,[]);
-  await help.click();
+  await openHelp();
   fs.mkdirSync(path.join(root,'tmp'),{recursive:true});
   await s.page.screenshot({path:path.join(root,'tmp/normal-cache-footer-help.png')});
   await s.page.setViewportSize({width:360,height:740});
@@ -517,7 +564,7 @@ test('guide waits for a late footer instead of creating another floating control
     const footer=document.createElement('aside');footer.id='egov-normal-cache-status';
     const actions=document.createElement('div');actions.id='egov-normal-cache-actions';footer.append(actions);document.body.append(footer);
   });
-  await page.waitForSelector('#egov-normal-cache-status #egov-ext-guide');
+  await page.waitForSelector('#egov-normal-cache-status #egov-ext-guide', {state:'attached'});
   assert.equal(await page.locator('#egov-ext-guide').count(),1);
 });
 
@@ -535,12 +582,13 @@ test('native footer replacement reattaches the same controls and preserves nativ
     replacement.querySelector('#native-download').onclick=()=>{window.nativeDownloads=(window.nativeDownloads||0)+1;};
     old.replaceWith(replacement);
   });
-  await s.page.waitForSelector('footer.toolbar-main > #egov-normal-cache-status #egov-ext-guide');
+  await s.page.waitForSelector('footer.toolbar-main > #egov-normal-cache-status #egov-ext-guide', {state:'attached'});
   assert.equal(await s.page.locator('#egov-normal-cache-status').count(),1);
   await s.page.locator('#native-print').click();
   await s.page.locator('#native-download').click();
   assert.deepEqual(await s.page.evaluate(()=>[nativePrints,nativeDownloads]),[1,1]);
-  await s.page.getByRole('button',{name:'マニュアル',exact:true}).click();
+  await s.page.locator('.egov-footer-menu-toggle').click();
+  await s.page.locator('#egov-ext-footer-manual-button').click();
   assert.equal(await s.page.evaluate(()=>manualOpens),1);
   assert.deepEqual(s.errors,[]);
 });
@@ -594,6 +642,7 @@ for (const lawId of [law, '129AC0000000089']) {
       assert.equal(moved, true);
       assert.deepEqual(s.errors, []);
       await s.page.addStyleTag({content:read('content.css')});
+      await s.page.locator('.egov-footer-menu-toggle').click();
       await Promise.all([s.page.waitForNavigation(),s.page.getByRole('button',{name:'法令ファイルの再取得',exact:true}).click()]);
       assert.deepEqual(await snapshot(), first);
       assert.equal(s.counts.data, initialRequests * 2);
@@ -653,7 +702,7 @@ test('switching law/compare/cite footers preserves layout and native comparison 
     .toolbarleading {display:flex;gap:12px;}
     .provisioncomparisonoption {height:32px;padding:2px;border:0;background:transparent;}
   `});
-  await page.waitForSelector('#egov-normal-cache-actions');
+  await page.waitForSelector('#egov-normal-cache-actions',{state:'attached'});
   await mountFooterGuide(page);
   for(const width of [1280,800]) {
     await page.setViewportSize({width,height:900});
@@ -664,11 +713,12 @@ test('switching law/compare/cite footers preserves layout and native comparison 
       },tab);
       await page.waitForFunction(tab=>document.querySelector('#egov-normal-cache-status')?.closest('section')?.id==='panel-'+tab,tab);
       assert.equal(await page.locator('.egov-normal-cache-date').isVisible(), tab==='law');
-      assert.equal(await page.locator('#egov-normal-redownload-button').isVisible(), tab==='law');
+      const menu=page.locator('.egov-footer-menu-toggle');
+      assert.ok(await menu.isVisible());
       if (tab !== 'law') {
-        const rightGap = await page.locator('#egov-normal-cache-status').evaluate(bar =>
-          bar.getBoundingClientRect().right - bar.querySelector('.egov-ext-guide-btn').getBoundingClientRect().right);
-        assert.ok(Math.abs(rightGap) < 2, `Buttons must stay right-aligned: ${tab}, gap=${rightGap}`);
+        const leftGap = await page.locator('#egov-normal-cache-status').evaluate(bar =>
+          bar.querySelector('.egov-footer-menu-toggle').getBoundingClientRect().left - bar.getBoundingClientRect().left);
+        assert.ok(Math.abs(leftGap)<2, JSON.stringify({tab,leftGap}));
       }
       const layout=await page.locator('#panel-'+tab+' footer').evaluate(footer=>{
         const rect=footer.getBoundingClientRect();
@@ -682,7 +732,10 @@ test('switching law/compare/cite footers preserves layout and native comparison 
       assert.equal(layout.overlaps,false,JSON.stringify({width,tab,layout}));
       if(tab==='compare') assert.equal(layout.comparisonHeight,32);
       assert.equal(await page.locator('#egov-ext-guide').count(),1);
-      assert.equal(await page.getByRole('button',{name:'マニュアル',exact:true}).isVisible(),true);
+      await menu.click();
+      assert.equal(await page.locator('#egov-normal-redownload-button').isVisible(), tab==='law');
+      assert.ok(await page.locator('#egov-ext-footer-manual-button').isVisible());
+      await menu.click();
     }
   }
 });

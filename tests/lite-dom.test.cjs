@@ -267,6 +267,7 @@ test('Lite compare shows the returned law and opens its viewer in the right pane
     json: { laws: [{ law_info: { law_id: '129AC0000000089' }, current_revision_info: { law_title: '民法' } }] },
   }));
   await page.evaluate(xml => liteTest.renderLawXml(xml), fixture(2));
+  await page.locator('.viewer-footer-menu-toggle').click();
   await page.locator('#compare-mode-button').click();
   const result = page.locator('#right-pane .compare-result');
   await result.waitFor({ timeout: 4000 });
@@ -685,6 +686,7 @@ test('Lite download date and refresh button work in the real viewer, including c
   assert.ok(sizes.footerTop >= sizes.mainBottom - 1);
   assert.ok(sizes.footerBottom <= sizes.height + 1);
   await page.setViewportSize({ width: 390, height: 760 });
+  await page.locator('.viewer-footer-menu-toggle').click();
   assert.ok(await page.locator('#lite-redownload-button').isVisible());
   await page.screenshot({ path: path.join(root, 'tmp/lite-cache-mobile.png'), fullPage: true });
   await Promise.all([page.waitForEvent('domcontentloaded'), page.locator('#lite-redownload-button').click()]);

@@ -10,7 +10,7 @@ test('popup keeps latest results and clearing input invalidates an in-flight sea
   const page = await browser.newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
-    const storage = { get: async () => ({}), set: async () => {}, remove: async () => {} };
+    const storage = { get: async keys => keys === 'welcomeVideoShown' ? { welcomeVideoShown: true } : {}, set: async () => {}, remove: async () => {} };
     window.chrome = { storage: { local: storage, session: storage, onChanged: { addListener() {} } },
       runtime: { getURL: file => `https://extension.test/${file}`, sendMessage: async () => ({}), openOptionsPage: async () => {} },
       tabs: { create: async () => {} } };
