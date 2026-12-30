@@ -1132,7 +1132,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     li.addEventListener('mouseenter', () => {
       if (isHoverReady() && mainHoverEnabled) {
-        highlightHistItem(visualIdx);
+        highlightHistItem(visualIdx, { scroll: false });
         showTooltip(li, li.dataset.tooltipName, li.dataset.tooltipNum);
       }
     });
@@ -1517,20 +1517,25 @@ document.addEventListener('DOMContentLoaded', () => {
       .find((el) => (el.dataset.folderId ?? '') === folderId);
     if (!header) return;
 
-    const listRect = histListEl.getBoundingClientRect();
-    const headerRect = header.getBoundingClientRect();
-    if (headerRect.top < listRect.top) {
-      histListEl.scrollTop -= (listRect.top - headerRect.top) + 4;
-    }
+    const listTop = histListEl.getBoundingClientRect().top + histListEl.clientTop;
+    const headerTop = header.getBoundingClientRect().top;
+    if (headerTop >= listTop) return;
+
+    // 選択行が隠れる場合は見出しに戻らず、上の余白も残りの高さに合わせる。
+    const spare = histListEl.clientHeight - (itemEl.getBoundingClientRect().bottom - headerTop);
+    if (spare < 0) return;
+    histListEl.scrollTop -= listTop - headerTop + Math.min(4, spare);
   }
 
-  function highlightHistItem(idx, { keepInputFocus = false } = {}) {
+  function highlightHistItem(idx, { keepInputFocus = false, scroll = true } = {}) {
     const items = histListEl.querySelectorAll('.history-item');
     items.forEach((el, i) => el.classList.toggle('history-item-focused', i === idx));
     if (idx >= 0 && items[idx]) {
       if (!keepInputFocus && !isComposing) blurSearchInputForListSelection();
-      items[idx].scrollIntoView({ block: 'nearest' });
-      ensureFavoriteFolderHeaderVisible(items[idx]);
+      if (scroll) {
+        items[idx].scrollIntoView({ block: 'nearest' });
+        ensureFavoriteFolderHeaderVisible(items[idx]);
+      }
       // キーボードフォーカス時もツールチップ表示
       const el = items[idx];
       if (el.dataset.tooltipName || el.dataset.tooltipNum) {

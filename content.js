@@ -135,8 +135,6 @@
   let lawReferenceHoverAnchor = null;
   let lawReferenceHoverPoint = null;
   let lawReferencePointerPoint = null;
-  let lawReferenceShieldEl = null;
-  let lawReferenceShieldAnchor = null;
   let lawReferenceOpenLockUntil = 0;
   let lawRefClickEnabled = true;
   // null の間は保存設定を使用し、boolean の間はこの法令画面だけで一時上書きする。
@@ -1743,7 +1741,8 @@
     document.addEventListener('pointerup', clearTextHighlightLongPressTimer, true);
     document.addEventListener('pointercancel', clearTextHighlightLongPressTimer, true);
 
-    document.addEventListener('click', (event) => {
+    // 法令リンクの window capture より先に、長押し後のクリックと未保存メモを保護する。
+    window.addEventListener('click', (event) => {
       if (!textHighlightFeatureEnabled) return;
       if (textHighlightRangeAdjusting && !event.target.closest?.('#egov-ext-text-highlight-popup')) {
         event.preventDefault();
@@ -2238,13 +2237,6 @@
     getMutedParenGroupElements(activeMutedParenGroup).forEach((el) => {
       el.classList.add('egov-ext-muted-paren-hover');
     });
-  }
-
-  function getMutedParenGroupAtPoint(clientX, clientY) {
-    if (lawReferenceShieldEl) lawReferenceShieldEl.style.pointerEvents = 'none';
-    const el = document.elementFromPoint(clientX, clientY);
-    if (lawReferenceShieldEl) lawReferenceShieldEl.style.pointerEvents = 'auto';
-    return el instanceof Element ? (el.closest('.egov-ext-muted-paren[data-group]')?.dataset.group || '') : '';
   }
 
   function setupBodyParenthesesMuting() {
@@ -6706,102 +6698,10 @@
     panel.focus();
   }
 
-  function clearLawReferenceHoverTimer() {
-    if (lawReferenceHoverTimer) {
-      clearTimeout(lawReferenceHoverTimer);
-      lawReferenceHoverTimer = null;
-    }
-    lawReferenceHoverAnchor = null;
-  }
-
-  function ensureLawReferenceShield() {
-    if (lawReferenceShieldEl) return lawReferenceShieldEl;
-    const shield = document.createElement('div');
-    shield.id = 'egov-ext-lawref-shield';
-    shield.addEventListener('mousemove', (event) => {
-      lawReferenceHoverPoint = { x: event.clientX, y: event.clientY };
-      setMutedParenHoverGroup(getMutedParenGroupAtPoint(event.clientX, event.clientY));
-    });
-    shield.addEventListener('mouseleave', () => {
-      lawReferenceShieldAnchor = null;
-      shield.style.display = 'none';
-      clearLawReferenceHoverTimer();
-      setMutedParenHoverGroup('');
-    });
-    shield.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      const anchor = lawReferenceShieldAnchor;
-      if (!anchor) return;
-      if (shouldSuppressLawReferencePopup(event, anchor)) {
-        openLawReferenceTarget(anchor);
-        return;
-      }
-      hideLawReferencePreview();
-      triggerLawReferencePopup(anchor, event);
-    });
-    shield.addEventListener('wheel', handleLawReferenceShieldWheel, { passive: false });
-    document.body.appendChild(shield);
-    lawReferenceShieldEl = shield;
-    return shield;
-  }
-
-  function getNormalizedWheelDelta(event) {
-    let unit = 1;
-    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
-      unit = parseFloat(window.getComputedStyle(document.body).lineHeight) || 16;
-    } else if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
-      const container = getScrollContainer();
-      unit = container?.clientHeight || window.innerHeight || 800;
-    }
-    return {
-      left: event.deltaX * unit,
-      top: event.deltaY * unit,
-    };
-  }
-
-  function handleLawReferenceShieldWheel(event) {
-    const delta = getNormalizedWheelDelta(event);
-    hideLawReferencePreview();
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-
-    const container = getScrollContainer();
-    if (container) {
-      container.scrollBy({ left: delta.left, top: delta.top, behavior: 'auto' });
-      return;
-    }
-    window.scrollBy({ left: delta.left, top: delta.top, behavior: 'auto' });
-  }
-
   function hideLawReferencePreview() {
-    clearLawReferenceHoverTimer();
-    if (lawReferenceShieldEl) lawReferenceShieldEl.style.display = 'none';
-    lawReferenceShieldAnchor = null;
-  }
-
-  function positionLawReferenceShield(anchor) {
-    const shield = ensureLawReferenceShield();
-    const rect = anchor.getBoundingClientRect();
-    // position: fixed なので viewport 座標をそのまま使う
-    shield.style.left = `${Math.max(0, rect.left)}px`;
-    shield.style.top = `${Math.max(0, rect.top)}px`;
-    shield.style.width = `${Math.max(1, rect.width)}px`;
-    shield.style.height = `${Math.max(1, rect.height)}px`;
-    shield.style.display = 'block';
-    lawReferenceShieldAnchor = anchor;
-  }
-
-  function activateLawReferenceAnchorAtPoint(point) {
-    if (!point) return false;
-    const target = document.elementFromPoint(point.x, point.y);
-    const anchor = getLawReferenceAnchor(target);
-    if (!anchor) return false;
-    if (!shouldSuppressLawReferencePopup({ ctrlKey: true }, anchor)) return false;
-    activateLawReferenceAnchor(anchor, point);
-    return true;
+    if (lawReferenceHoverTimer) clearTimeout(lawReferenceHoverTimer);
+    lawReferenceHoverTimer = null;
+    lawReferenceHoverAnchor = null;
   }
 
   function triggerLawReferencePopup(anchor, sourceEvent = null) {
@@ -6870,25 +6770,21 @@
     });
   }
 
-  function activateLawReferenceAnchor(anchor, point) {
-    if (!anchor) {
+  function updateLawReferenceHover(target, ctrlKey) {
+    const anchor = lawRefHoverPopupEnabled && getLawReferenceAnchor(target);
+    if (!anchor || !shouldSuppressLawReferencePopup({ ctrlKey }, anchor)) {
       hideLawReferencePreview();
       return;
     }
-
-    lawReferenceHoverPoint = point;
-    positionLawReferenceShield(anchor);
-
-    if (lawReferenceHoverAnchor === anchor && lawReferenceHoverTimer) return;
-    clearLawReferenceHoverTimer();
+    if (lawReferenceHoverAnchor === anchor) return;
+    hideLawReferencePreview();
+    if (Date.now() < lawReferenceOpenLockUntil) return;
     lawReferenceHoverAnchor = anchor;
-
-    // ホバーポップアップが無効、またはクリック直後のロック中はタイマーを起動しない
-    if (!lawRefHoverPopupEnabled || Date.now() < lawReferenceOpenLockUntil) return;
-
     lawReferenceHoverTimer = setTimeout(() => {
       lawReferenceHoverTimer = null;
-      if (lawReferenceHoverAnchor !== anchor) return;
+      if (!anchor.isConnected || !anchor.matches(':hover') || !lawRefHoverPopupEnabled ||
+          !shouldSuppressLawReferencePopup({ ctrlKey: lawRefModeCtrlPressed }, anchor)) return;
+      lawReferenceHoverPoint = lawReferencePointerPoint;
       triggerLawReferencePopup(anchor);
     }, 1000);
   }
@@ -6910,97 +6806,52 @@
     lawReferenceInteractionsInitialized = true;
 
     document.addEventListener('mouseover', (event) => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || !lawRefHoverPopupEnabled) return;
       lawReferencePointerPoint = { x: event.clientX, y: event.clientY };
-      const anchor = getLawReferenceAnchor(event.target);
-      if (!anchor) return;
-      if (!shouldSuppressLawReferencePopup(event, anchor)) {
-        hideLawReferencePreview();
-        return;
-      }
-      activateLawReferenceAnchor(anchor, { x: event.clientX, y: event.clientY });
+      updateLawReferenceHover(event.target, event.ctrlKey);
     }, true);
 
     document.addEventListener('mouseout', (event) => {
-      if (!event.isTrusted) return;
-      if (!lawReferenceHoverAnchor) return;
-
-      const fromAnchor = getLawReferenceAnchor(event.target);
-      if (!fromAnchor || fromAnchor !== lawReferenceHoverAnchor) return;
-
-      const nextTarget = event.relatedTarget;
-      if (nextTarget instanceof Node) {
-        const nextAnchor = getLawReferenceAnchor(nextTarget);
-        if (nextAnchor && nextAnchor === lawReferenceHoverAnchor) return;
-        if (lawReferenceShieldEl?.contains(nextTarget)) return;
-      }
-
+      if (!event.isTrusted || !lawReferenceHoverAnchor) return;
+      if (event.relatedTarget instanceof Node && lawReferenceHoverAnchor.contains(event.relatedTarget)) return;
       hideLawReferencePreview();
     }, true);
 
     document.addEventListener('mousemove', (event) => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || !lawRefHoverPopupEnabled) return;
       lawReferencePointerPoint = { x: event.clientX, y: event.clientY };
-      const anchor = getLawReferenceAnchor(event.target);
-      if (anchor && shouldSuppressLawReferencePopup(event, anchor)) {
-        activateLawReferenceAnchor(anchor, lawReferencePointerPoint);
-        return;
-      }
-      if (!lawReferenceShieldAnchor) return;
-      lawReferenceHoverPoint = { x: event.clientX, y: event.clientY };
     }, true);
 
-    document.addEventListener('mousedown', (event) => {
-      if (!event.isTrusted) return;
-      const anchor = getLawReferenceAnchor(event.target);
-      if (anchor && shouldSuppressLawReferencePopup(event, anchor)) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        return;
-      }
-      const insideShield = lawReferenceShieldEl?.contains(event.target);
-      if (!insideShield) hideLawReferencePreview();
-    }, true);
+    document.addEventListener('mousedown', hideLawReferencePreview, true);
 
-    document.addEventListener('mouseup', (event) => {
+    // e-Gov は document の capture で参照ダイアログを開くため、window で先に判定する。
+    // ホバー表示用の合成クリックはそのまま e-Gov に渡す。
+    window.addEventListener('click', (event) => {
       if (!event.isTrusted) return;
       const anchor = getLawReferenceAnchor(event.target);
       if (!anchor || !shouldSuppressLawReferencePopup(event, anchor)) return;
       event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-    }, true);
-
-    document.addEventListener('click', (event) => {
-      if (!event.isTrusted) return;
-      const anchor = getLawReferenceAnchor(event.target);
-      if (!anchor || !shouldSuppressLawReferencePopup(event, anchor)) return;
-      event.preventDefault();
-      event.stopPropagation();
       event.stopImmediatePropagation();
       openLawReferenceTarget(anchor);
     }, true);
 
-    document.addEventListener('keydown', (event) => {
-      if (!event.isTrusted || event.key !== 'Control') return;
-      lawRefModeCtrlPressed = true;
+    function handleControlChange(event) {
+      if (!event.isTrusted || event.key !== 'Control' || event.repeat) return;
+      lawRefModeCtrlPressed = event.ctrlKey;
       updateLawRefModeButton();
-      if (!isLawRefScrollMode()) activateLawReferenceAnchorAtPoint(lawReferencePointerPoint);
-    }, true);
-
-    document.addEventListener('keyup', (event) => {
-      if (!event.isTrusted || event.key !== 'Control') return;
-      lawRefModeCtrlPressed = false;
-      updateLawRefModeButton();
-      if (!isLawRefScrollMode()) hideLawReferencePreview();
-    }, true);
-
+      const point = lawReferencePointerPoint;
+      if (lawRefHoverPopupEnabled && point) {
+        updateLawReferenceHover(document.elementFromPoint(point.x, point.y), event.ctrlKey);
+      }
+    }
+    document.addEventListener('keydown', handleControlChange, true);
+    document.addEventListener('keyup', handleControlChange, true);
     window.addEventListener('blur', () => {
+      hideLawReferencePreview();
+      lawReferencePointerPoint = null;
       if (!lawRefModeCtrlPressed) return;
       lawRefModeCtrlPressed = false;
       updateLawRefModeButton();
-      hideLawReferencePreview();
     });
 
     window.addEventListener('scroll', () => hideLawReferencePreview(), { passive: true });
