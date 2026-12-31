@@ -605,6 +605,8 @@
 
   const READING_CONTROLS_VISIBLE_KEY = 'readingControlsVisible';
   let readingControlsVisible;
+  const RESTORE_VISIBLE_KEY = 'readingRestoreVisible';
+  let restoreVisible;
 
   function initializeReadingControls(host = document.querySelector('.viewer-header .viewer-actions')) {
     if (!host) return null;
@@ -627,23 +629,25 @@
         setReadingControlsVisible(visible, true);
       });
       group.before(button);
-      // Measure only on resize. Both transitions then run without layout reads.
-      const resize = new ResizeObserver(() => {
-        const distance = host.clientWidth - button.offsetWidth;
-        host.style.setProperty('--slide-distance', Math.max(0, distance) + 'px');
-      });
-      resize.observe(host);
-      resize.observe(button);
+      observeSlideDistance(host, button);
       syncReadingControlsToggle(button);
     }
     return group;
   }
 
-  function syncReadingControlsToggle(button) {
-    const visible = !document.documentElement.classList.contains('egov-reading-controls-hidden');
+  function observeSlideDistance(host, button) {
+    const resize = new ResizeObserver(() => {
+      const distance = host.clientWidth - button.offsetWidth;
+      host.style.setProperty('--slide-distance', Math.max(0, distance) + 'px');
+    });
+    resize.observe(host);
+    resize.observe(button);
+  }
+
+  function syncReadingControlsToggle(button, visible = !document.documentElement.classList.contains('egov-reading-controls-hidden'), label = '上部ボタン') {
     button.setAttribute('aria-expanded', String(visible));
     button.textContent = visible ? '>' : '<';
-    button.title = visible ? '上部ボタンを隠す' : '上部ボタンを表示する';
+    button.title = label + (visible ? 'を隠す' : 'を表示する');
     button.setAttribute('aria-label', button.title);
   }
 
@@ -663,18 +667,31 @@
   }
 
   function updateReadingPreference(changes, area) {
+    if (area === 'local' && changes[RESTORE_VISIBLE_KEY]) {
+      restoreVisible = changes[RESTORE_VISIBLE_KEY].newValue !== false;
+    }
     if (area === 'local' && changes[READING_CONTROLS_VISIBLE_KEY]) {
       readingControlsVisible = changes[READING_CONTROLS_VISIBLE_KEY].newValue !== false;
     }
   }
 
   function applyReadingDefaults(settings) {
+    restoreVisible ??= settings[RESTORE_VISIBLE_KEY] !== false;
     readingControlsVisible ??= settings[READING_CONTROLS_VISIBLE_KEY] !== false;
     if (document.documentElement.classList.contains('egov-reading-mode')) {
       setReadingControlsVisible(readingControlsVisible);
+      syncRestoreControls();
     } else if (settings.readingModeDefault === true) {
       toggleReadingMode();
     }
+  }
+
+  function syncRestoreControls(animate = false) {
+    const host = document.getElementById('egov-restore-controls');
+    if (!host) return;
+    host.classList.toggle('is-collapsed', restoreVisible === false);
+    host.classList.toggle('egov-controls-animate', animate);
+    syncReadingControlsToggle(host.firstElementChild, restoreVisible !== false, '「通常表示に戻す」ボタン');
   }
 
   function toggleReadingMode() {
@@ -688,9 +705,24 @@
       button.textContent = '通常表示に戻す';
       button.title = '通常表示に戻す（F）';
       button.addEventListener('click', toggleReadingMode);
-      document.body.append(button);
+      const host = document.createElement('div');
+      host.id = 'egov-restore-controls';
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'egov-restore-toggle';
+      toggle.setAttribute('aria-controls', button.id);
+      toggle.addEventListener('click', (event) => {
+        event.stopPropagation();
+        restoreVisible = host.classList.contains('is-collapsed');
+        syncRestoreControls(true);
+        global.chrome?.storage?.local?.set({ [RESTORE_VISIBLE_KEY]: restoreVisible }).catch(() => {});
+      });
+      host.append(toggle, button);
+      document.body.append(host);
+      syncRestoreControls();
+      observeSlideDistance(host, toggle);
     } else {
-      document.getElementById('egov-restore-view')?.remove();
+      document.getElementById('egov-restore-controls')?.remove();
     }
     // Keep the same text in view when the metadata above it disappears.
     const revision = document.getElementById('revision');

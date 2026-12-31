@@ -13,12 +13,17 @@ after(async()=>browser?.close());
 async function open(t,lite){
   const context=await browser.newContext();t.after(()=>context.close());
   await context.addInitScript({content:`
-    window.definitionWrites=0;window.extractions=0;window.markings=0;window.bodyAt=1700000000000;window.failure=false;
+    window.savedParts=new Set();window.extractions=0;window.markings=0;window.bodyAt=1700000000000;window.failure=false;
     const listeners=[];
     window.chrome={runtime:{id:'own',getManifest:()=>({version:'test'}),getURL:f=>'${origin}/'+f,onMessage:{addListener:f=>listeners.push(f)},
       sendMessage:message=>new Promise(resolve=>{
         if(window.failure)return resolve({ok:false});
-        for(const listener of listeners)if(listener(message,{id:'own'},reply=>{if(message.action==='put'&&reply.value)definitionWrites++;resolve(reply);})===true)return;
+        for(const listener of listeners)if(listener(message,{id:'own'},reply=>{
+          if(message.action==='put' && reply.value) {
+            for(const key of Object.keys(message.record.parts)) savedParts.add(message.context.view + ':' + key);
+          }
+          resolve(reply);
+        })===true)return;
         resolve({});
       })},storage:{onChanged:{addListener(){}},local:{get:async(keys,callback)=>{const data={normalResponseCacheFrequency:'manual',liteDefTooltipEnabled:true};callback?.(data);return data;},set:async()=>{},remove:async()=>{}}}};
     window.EgovNormalLawContext={get:()=>({mode:'normal',lawId:'${lawId}',view:'/law/${lawId}',downloadedAt:bodyAt})};
@@ -49,9 +54,15 @@ async function open(t,lite){
     await page.evaluate(query=>definitionTest.start(query),search);
     try {
       await page.waitForFunction(()=>document.querySelectorAll('.egov-ext-defined-term,.lite-defined-term').length===3,null,{timeout:3000});
-      if(!failure && await page.evaluate(()=>extractions>0))await page.waitForFunction(()=>definitionWrites>0,null,{timeout:3000});
+      // Definitions and article plans can be saved separately. Wait for all three fixture articles.
+      if(!failure && await page.evaluate(()=>extractions>0)) {
+        await page.waitForFunction(({selector,view})=>{
+          const articles = [...document.querySelectorAll(selector)];
+          return articles.length === 3 && articles.every(article=>savedParts.has(view + ':' + article.id));
+        }, {selector:lite?'.law-article':'.Article',view:lite?'current':'/law/'+lawId},{timeout:10000});
+      }
     } catch(error) {
-      console.log(await page.evaluate(()=>({extractions,markings,definitionWrites,body:document.body.innerText.slice(0,500),marks:document.querySelectorAll('.egov-ext-defined-term,.lite-defined-term').length})));
+      console.log(await page.evaluate(()=>({extractions,markings,parts:[...savedParts],body:document.body.innerText.slice(0,500),marks:document.querySelectorAll('.egov-ext-defined-term,.lite-defined-term').length})));
       console.log(errors);throw error;
     }
   };
@@ -74,9 +85,12 @@ test('definition cache ignores bookmark controls in signatures and paths, and by
     const defs=new Map([['用語',{term:'用語',definition:'意味',sourceEl:p}]]);
     first.setDefinitions(defs);
     const {signature}=await first.apply(root,'a',defs,'test',()=>false);
-    const before=definitionWrites;
     first.setPart('a',signature,[{path:api.positions(root,[node]).get(node),text:node.data,matches:[{term:'用語',start:0,end:2}]}]);
-    for(let i=0;i<100&&before===definitionWrites;i++)await new Promise(r=>setTimeout(r,10));
+    const deadline=performance.now()+10000;
+    while(!savedParts.has('test:a')) {
+      if(performance.now()>=deadline)throw Error('Timed out saving bookmark fixture test:a');
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
     gutter.remove();root.querySelector('div').classList.remove('lite-bookmark-number-host');
     const second=await api.open(root,ctx);
     const restored=second.definitions();

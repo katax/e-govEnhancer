@@ -241,6 +241,7 @@
     'scrollBehavior',
     'readingModeDefault',
     'readingControlsVisible',
+    'readingRestoreVisible',
     'hideLawSidebarDefault',
     'sectionHeaderColorEnabled',
     'sectionHeaderStickyEnabled',
@@ -3762,10 +3763,12 @@
                       '二十','二十一','二十二','二十三','二十四','二十五','二十六','二十七','二十八','二十九','三十'];
   function toKanjiNum(n) { return KANJI_NUMS[n] || String(n); }
 
-  // 漢数字パーサー（〜999）
+  // 漢数字パーサー（〜9999）
   const _KV = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
   function parseKanjiNum(s) {
     let v = 0, rem = s;
+    const k = rem.match(/^([一二三四五六七八九])?千(.*)/);
+    if (k) { v += (k[1] ? _KV[k[1]] : 1) * 1000; rem = k[2]; }
     const h = rem.match(/^([一二三四五六七八九])?百(.*)/);
     if (h) { v += (h[1] ? _KV[h[1]] : 1) * 100; rem = h[2]; }
     const j = rem.match(/^([一二三四五六七八九])?十(.*)/);
@@ -3774,12 +3777,13 @@
     return v;
   }
 
-  // 整数（1-999）→ 漢数字文字列
+  // 整数（1-9999）→ 漢数字文字列
   function numToKanjiStr(n) {
-    if (n <= 0 || n >= 1000) return null;
+    if (n <= 0 || n >= 10000) return null;
     const ONES = ['','一','二','三','四','五','六','七','八','九'];
-    const h = Math.floor(n / 100), t = Math.floor((n % 100) / 10), o = n % 10;
+    const k = Math.floor(n / 1000), h = Math.floor((n % 1000) / 100), t = Math.floor((n % 100) / 10), o = n % 10;
     let s = '';
+    if (k) s += (k === 1 ? '' : ONES[k]) + '千';
     if (h) s += (h === 1 ? '' : ONES[h]) + '百';
     if (t) s += (t === 1 ? '' : ONES[t]) + '十';
     if (o) s += ONES[o];
@@ -3902,7 +3906,7 @@
     }
     // Let native header/footer buttons handle Enter/Space themselves.
     if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof Element
-        && e.target.closest('#egov-normal-cache-status, #egov-ext-header-controls, .egov-footer-menu')) return;
+        && e.target.closest('#egov-normal-cache-status, #egov-ext-header-controls, .egov-footer-menu, #egov-restore-controls')) return;
 
     const isGuideShortcut =
       e.key === '?' ||
@@ -5706,6 +5710,7 @@
       variants.add(toFullWidth(String(numeric)));
       const kanji = numToKanjiStr(numeric);
       if (kanji) variants.add(kanji);
+      if (kanji?.startsWith('千')) variants.add('一' + kanji);
       if (_CIRCLED[numeric]) variants.add(_CIRCLED[numeric]);
     }
 

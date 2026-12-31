@@ -523,7 +523,7 @@ body[data-reference-viewer-open="true"]:not([data-compare-mode="on"])[data-conte
   appearance: none;
   position: absolute;
   top: 0;
-  left: -27px;
+  left: -25px;
   width: 24px;
   height: 24px;
   padding: 3px 6px;
@@ -2045,6 +2045,7 @@ html.egov-reading-mode.egov-reading-controls-hidden .viewer-header .viewer-actio
   clip-path: inset(-4px -4px -4px 100%);
   visibility: hidden;
 }
+html.egov-reading-mode .egov-restore-toggle,
 html.egov-reading-mode .viewer-actions .egov-reading-controls-toggle {
   display: inline-flex !important; align-items: center; justify-content: center;
   flex: 0 0 28px; width: 28px; height: 30px; margin: 0; padding: 0;
@@ -2070,11 +2071,39 @@ html.egov-reading-mode.egov-reading-controls-hidden .viewer-header .viewer-actio
   }
 }
 
-#egov-restore-view {
+#egov-restore-controls {
   position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 2147483647;
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+  --slide-time: 260ms;
+}
+#egov-restore-controls .egov-restore-toggle { align-self: center; }
+#egov-restore-controls.is-collapsed {
+  pointer-events: none;
+  --slide-time: 220ms;
+}
+#egov-restore-controls.is-collapsed .egov-restore-toggle {
+  transform: translateX(var(--slide-distance, 0px));
+}
+#egov-restore-controls.is-collapsed #egov-restore-view {
+  clip-path: inset(-4px -4px -4px 100%);
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #egov-restore-controls.egov-controls-animate .egov-restore-toggle {
+    transition: transform var(--slide-time) cubic-bezier(.25,.8,.25,1), opacity .15s !important;
+  }
+  #egov-restore-controls.egov-controls-animate #egov-restore-view {
+    transition: clip-path var(--slide-time) cubic-bezier(.25,.8,.25,1),
+      visibility var(--slide-time), opacity .15s;
+  }
+}
+#egov-restore-view {
+  clip-path: inset(-4px -4px -4px 0);
   padding: 8px 14px;
   border: 1px solid #8796a8;
   border-radius: 6px;
@@ -2085,7 +2114,7 @@ html.egov-reading-mode.egov-reading-controls-hidden .viewer-header .viewer-actio
   opacity: .45;
   transition: opacity .15s;
 }
-#egov-restore-view:is(:hover, :focus-visible) { opacity: 1; }
+#egov-restore-controls:is(:hover, :has(:focus-visible)) > button { opacity: 1 !important; }
 
 html.egov-reading-mode .viewer-cache-status,
 html.egov-reading-mode .viewer-footer-menu {

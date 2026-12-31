@@ -493,6 +493,7 @@
     'sectionHeaderStickyEnabled',
     'readingModeDefault',
     'readingControlsVisible',
+    'readingRestoreVisible',
     LITE_FONT_SIZE_KEY,
     LITE_CONTENT_WIDTH_KEY,
     'lawRefClickEnabled',
@@ -623,12 +624,14 @@
 
   function numToKanjiStr(num) {
     const n = Number(num);
-    if (!Number.isInteger(n) || n <= 0 || n >= 1000) return '';
+    if (!Number.isInteger(n) || n <= 0 || n >= 10000) return '';
     const ones = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-    const h = Math.floor(n / 100);
+    const k = Math.floor(n / 1000);
+    const h = Math.floor((n % 1000) / 100);
     const t = Math.floor((n % 100) / 10);
     const o = n % 10;
     let text = '';
+    if (k) text += (k === 1 ? '' : ones[k]) + '千';
     if (h) text += `${h === 1 ? '' : ones[h]}百`;
     if (t) text += `${t === 1 ? '' : ones[t]}十`;
     if (o) text += ones[o];
@@ -2523,6 +2526,7 @@
       variants.add(toFullWidth(String(numeric)));
       const kanji = numToKanjiStr(numeric);
       if (kanji) variants.add(kanji);
+      if (kanji?.startsWith('千')) variants.add('一' + kanji);
     }
     return Array.from(variants);
   }
@@ -5338,7 +5342,7 @@
 
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;
-    if (event.target.closest?.('.viewer-footer-menu button, .viewer-footer-actions button')
+    if (event.target.closest?.('.viewer-footer-menu button, .viewer-footer-actions button, #egov-restore-controls button')
         && !event.ctrlKey && !event.altKey && !event.metaKey
         && (event.key === 'Enter' || event.key === ' ')) return;
     const lower = event.key.toLowerCase();
